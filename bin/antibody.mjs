@@ -10,7 +10,7 @@ import { createIssue, listIssues, readIssue, sightings, status, writeIssue, find
 import { compile, evaluate, loadRules, makeContext, testRule, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
-import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns } from '../lib/schedule.mjs';
+import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -272,22 +272,29 @@ async function main() {
       const last = lastReview();
       if (!last || Date.now() - Date.parse(last) >= 2 * 864e5) say(`note  the review last ran ${last || 'never'}; it's meant to run daily: ${CLI} schedule`);
       else ok(`the review last ran ${last}`);
-      const guarded = protectedData(p.home);
-      if (guarded && !process.env.ANTIBODY_NO_SCHEDULE_PROBE) {
-        for (const job of registeredReviews()) {
-          const mode = modeOf(job.command);
+      // A WARN doesn't fail doctor: the review runs doctor first and stops on a failure, and a review
+      // run by hand works even while the scheduled one is broken.
+      const warn = (s) => say(`WARN  ${s}`);
+      if (protectedData(p.home)) {
+        const jobs = process.env.ANTIBODY_SCHEDULE_JOBS ? JSON.parse(process.env.ANTIBODY_SCHEDULE_JOBS) : registeredReviews();
+        for (const job of jobs) {
+          const named = modeOf(job.command);
+          const mode = named || settingsMode(p.home);
+          const how = named ? `in ${mode} mode` : `with no --permission-mode, so in ${mode} mode from settings`;
           if (!job.enabled) say(`note  the ${job.where} is disabled; if the review runs elsewhere now, remove it (${CLI} schedule shows how)`);
-          else if (!canWrite(mode)) bad(`the ${job.where} runs the review in ${mode} mode, which can't write under .claude; switch it to the desktop app's scheduled task or --permission-mode auto: ${CLI} schedule`);
+          else if (!canWrite(mode)) warn(`the ${job.where} runs the review ${how}, which can't write under .claude; switch it to the desktop app's scheduled task or --permission-mode auto: ${CLI} schedule`);
           else if (mode === 'bypassPermissions') say(`note  the ${job.where} runs the review with bypassPermissions, which checks nothing it runs; --permission-mode auto can write too: ${CLI} schedule`);
-          else ok(`the ${job.where} runs the review in ${mode} mode`);
+          else ok(`the ${job.where} runs the review ${how}`);
         }
       }
-      const runs = reviewRuns();
-      runs.forEach((r, i) => {
-        const what = [r.refused.length && `was refused ${r.refused.length} write(s) to the data folder (${[...new Set(r.refused)].slice(0, 3).join(', ')})`, r.authFailed && 'couldn\'t sign in (401)'].filter(Boolean).join(' and ');
+      // An ANTHROPIC_API_KEY set for the job wins over any OAuth token, so a bad one must go first.
+      const login = 'run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for the job, or use the desktop app\'s scheduled task';
+      const signIn = (e) => (/x-api-key/i.test(e) ? `the API rejected its key: if ANTHROPIC_API_KEY is set for the job, fix or unset it; otherwise the claude CLI has no login: ${login}` : `the claude CLI has no working login: ${login}`);
+      reviewRuns().forEach((r, i) => {
+        const what = [r.refused.length && `was refused ${r.refused.length} write(s) to the data folder (${[...new Set(r.refused)].slice(0, 3).join(', ')})`, r.authError && `couldn't sign in ("${r.authError}")`].filter(Boolean).join(' and ');
         if (!what) return i === 0 && ok(`the newest review run (${r.date}) had no refused writes or sign-in errors`);
-        const fix = r.authFailed ? 'run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for the job, or use the desktop app\'s scheduled task' : 'its permission mode can\'t write there; use Auto mode';
-        if (i === 0) bad(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule; transcript: ${r.file}`);
+        const fix = r.authError ? signIn(r.authError) : 'its permission mode can\'t write there; run it in Auto mode';
+        if (i === 0) warn(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule; transcript: ${r.file}`);
         else say(`note  an earlier review run (${r.date}) ${what}`);
       });
       const have = installedVersion();
@@ -726,7 +733,7 @@ async function main() {
     case 'schedule': {
       const home = paths().home;
       // acceptEdits can't write under .claude (see lib/schedule.mjs); auto is the one mode that can and
-      // still checks each action. bypassPermissions ignores allow rules and checks nothing.
+      // still checks each action. bypassPermissions approves everything no deny rule names.
       const run = 'claude -p "/antibody:review" --permission-mode auto';
       if (protectedData(home)) {
         say(`The review writes to ${home}, under .claude, which Claude Code protects: allow rules don't approve`);

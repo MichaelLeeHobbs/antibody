@@ -23,7 +23,7 @@ You are running antibody's review: a short, mostly unattended daily pass that tu
 
 ## Steps
 
-1. `$CLI doctor`. If it fails, stop and report only that.
+1. `$CLI doctor`. If it fails, stop and report only that. A `WARN` line (the scheduled review can't write its files or sign in) doesn't stop you: carry on, and put it first in the summary, word for word, as the one thing the person must fix.
 2. `$CLI report --days 7 > <scratch file>` and read it all. The window is a rolling week even though the review runs daily, so rule hits and sessions add up for promotion; what earlier runs already covered has an issue now and drops out of "Not covered". Read the newest file in `reviews/`. If there has been no new failure, stall, block or note since that review, write a one-line review saying so, skip to the final message, and stop.
 3. `$CLI snapshot` and note the path (needed for step 6).
 4. **Cover what isn't covered.** For each group under "Not covered by any issue" that is a real failure of Claude's (not an expected non-zero exit, not a one-off network blip, and not a project defect: see "Only Claude's failures" above):
