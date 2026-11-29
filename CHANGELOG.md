@@ -2,6 +2,15 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
+## Unreleased
+
+- **The scheduled review can write its own files** ([#25](https://github.com/MichaelLeeHobbs/antibody/issues/25)). `antibody schedule` told you to run `claude -p "/antibody:review" --permission-mode acceptEdits`. Claude Code protects everything under `.claude`, and in `acceptEdits` mode an unattended run has every write there refused; allow rules can't approve them. Now:
+  - **`antibody schedule` recommends Auto mode on every OS.** First choice is the desktop app's scheduled task with the data folder as its folder and permission mode Auto. Without the app, the Task Scheduler, cron and launchd commands run `--permission-mode auto`. The Windows command uses `-Force`, so it replaces the old `antibody-review` task.
+  - **`antibody doctor` checks the review actually worked.** It reads the newest review runs' transcripts and fails when the newest one was refused writes to the data folder or couldn't sign in (a 401 from an expired CLI login). It also fails when a Task Scheduler task, cron line or launchd agent runs the review in a mode that can't write, and notes a disabled one you can remove.
+  - **`antibody permissions` no longer adds `Edit` allow entries for a data folder under `.claude`,** since they can't take effect. It says so and lists any it added before, which you can remove. A data folder elsewhere (`ANTIBODY_HOME`) still gets them.
+
+By hand: if a Task Scheduler task, cron line or launchd agent runs the review with `--permission-mode acceptEdits`, move it to Auto mode. The simplest is the desktop app's scheduled task (prompt `/antibody:review`, the data folder as its folder, permission mode Auto); then remove the OS job. `antibody schedule` prints both, and `antibody doctor` names any job still in the old mode.
+
 ## 0.9.0 (2026-11-23)
 
 - **Rules block only what really fails** ([#22](https://github.com/MichaelLeeHobbs/antibody/issues/22)). In the week to 2026-11-23, 296 of 359 blocks came from four `git-bash-windows` rules that matched characters without looking at shell quoting. Almost all of those commands would have worked. Now:

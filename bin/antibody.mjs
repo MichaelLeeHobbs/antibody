@@ -10,6 +10,7 @@ import { createIssue, listIssues, readIssue, sightings, status, writeIssue, find
 import { compile, evaluate, loadRules, makeContext, testRule, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
+import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns } from '../lib/schedule.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -44,7 +45,8 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         the learned.md line if CLAUDE.md lacks it; --apply adds
                                         them (backs each file up first). Run it yourself: a
                                         Claude session is asked before it can apply
-  doctor [--online]                     check the install: data folder, packs, rules, the plugin's
+  doctor [--online]                     check the install: data folder, packs, rules, whether the
+                                        scheduled review can write its files, the plugin's
                                         files against the release manifest; --online also checks
                                         that manifest against the one published at the release tag
   update-check                          look for a newer release now (antibody also looks once a
@@ -119,10 +121,13 @@ function saveRuleState(id, state) {
 // The permission entries antibody needs in ~/.claude/settings.json. No entry names the plugin's
 // versioned path: "Bash(antibody *)" keeps working after an update, a full path would not.
 const tildeHome = () => paths().home.replace(/\\/g, '/').replace(claudeDir().replace(/\\/g, '/'), '~/.claude');
+// Allow rules never approve writes to a protected path, so a data folder under .claude gets no Edit
+// allow entries: they would do nothing.
 function permissionEntries() {
   const home = tildeHome();
+  const edits = protectedData() ? [] : [`Edit(${home}/issues/**)`, `Edit(${home}/rules/**)`, `Edit(${home}/reviews/**)`, `Edit(${home}/learned.md)`];
   return {
-    allow: [`Edit(${home}/issues/**)`, `Edit(${home}/rules/**)`, `Edit(${home}/reviews/**)`, `Edit(${home}/learned.md)`, 'Bash(antibody *)'],
+    allow: [...edits, 'Bash(antibody *)'],
     deny: ['Edit(~/.claude/settings.json)', 'Edit(~/.claude/settings.local.json)', `Edit(${home}/guards/**)`, `Edit(${home}/events.jsonl)`],
   };
 }
@@ -197,6 +202,12 @@ async function main() {
       const n = add.allow.length + add.deny.length;
       if (!n) say('Every antibody permission entry is already there.');
       for (const k of ['allow', 'deny']) for (const e of add[k]) say(`  + ${k.padEnd(5)} ${e}`);
+      if (protectedData()) {
+        const old = (perms.allow || []).filter((e) => e.startsWith(`Edit(${tildeHome()}/`));
+        say(`Claude Code protects the data folder (it's under .claude): no allow entry approves the review's writes there.`);
+        say(`An unattended review can write it only in Auto mode: ${CLI} schedule`);
+        if (old.length) say(`These entries from an older antibody do nothing for that reason; remove them by hand if you like:\n${old.map((e) => `  - ${e}`).join('\n')}`);
+      }
       if (needImport) say(`  + ${md}: ${importLine()}`);
       if (stale.length) {
         say('These entries name one plugin version\'s path and stop matching after an update. "Bash(antibody *)" covers them; remove them by hand if you like:');
@@ -261,6 +272,24 @@ async function main() {
       const last = lastReview();
       if (!last || Date.now() - Date.parse(last) >= 2 * 864e5) say(`note  the review last ran ${last || 'never'}; it's meant to run daily: ${CLI} schedule`);
       else ok(`the review last ran ${last}`);
+      const guarded = protectedData(p.home);
+      if (guarded && !process.env.ANTIBODY_NO_SCHEDULE_PROBE) {
+        for (const job of registeredReviews()) {
+          const mode = modeOf(job.command);
+          if (!job.enabled) say(`note  the ${job.where} is disabled; if the review runs elsewhere now, remove it (${CLI} schedule shows how)`);
+          else if (!canWrite(mode)) bad(`the ${job.where} runs the review in ${mode} mode, which can't write under .claude; switch it to the desktop app's scheduled task or --permission-mode auto: ${CLI} schedule`);
+          else if (mode === 'bypassPermissions') say(`note  the ${job.where} runs the review with bypassPermissions, which checks nothing it runs; --permission-mode auto can write too: ${CLI} schedule`);
+          else ok(`the ${job.where} runs the review in ${mode} mode`);
+        }
+      }
+      const runs = reviewRuns();
+      runs.forEach((r, i) => {
+        const what = [r.refused.length && `was refused ${r.refused.length} write(s) to the data folder (${[...new Set(r.refused)].slice(0, 3).join(', ')})`, r.authFailed && 'couldn\'t sign in (401)'].filter(Boolean).join(' and ');
+        if (!what) return i === 0 && ok(`the newest review run (${r.date}) had no refused writes or sign-in errors`);
+        const fix = r.authFailed ? 'run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for the job, or use the desktop app\'s scheduled task' : 'its permission mode can\'t write there; use Auto mode';
+        if (i === 0) bad(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule; transcript: ${r.file}`);
+        else say(`note  an earlier review run (${r.date}) ${what}`);
+      });
       const have = installedVersion();
       const u = readState();
       if (!checkEnabled()) say(`note  antibody ${have}; the daily update check is off`);
@@ -696,22 +725,34 @@ async function main() {
 
     case 'schedule': {
       const home = paths().home;
-      const run = 'claude -p "/antibody:review" --permission-mode acceptEdits';
+      // acceptEdits can't write under .claude (see lib/schedule.mjs); auto is the one mode that can and
+      // still checks each action. bypassPermissions ignores allow rules and checks nothing.
+      const run = 'claude -p "/antibody:review" --permission-mode auto';
+      if (protectedData(home)) {
+        say(`The review writes to ${home}, under .claude, which Claude Code protects: allow rules don't approve`);
+        say('writes there, and in default or acceptEdits mode an unattended run has every write refused. It needs Auto mode.\n');
+      }
       // The desktop app's own scheduled task runs under the app's login. A task the OS starts runs the
       // `claude` CLI, which keeps a login of its own; when that has expired the run fails with
       // "OAuth session expired" in a window that closes before anyone reads it.
-      say('With the Claude desktop app, the simplest is one of its scheduled tasks: prompt "/antibody:review", daily.');
-      say('It runs under the app\'s own login. If you have a weekly one from an older setup, make it daily.\n');
-      say('Or let the OS run it. That uses the claude CLI\'s own login, not the app\'s, so check that `claude -p "hi"` works');
+      say('Best: a scheduled task in the Claude desktop app (Code tab, Scheduled, New task):');
+      say(`  prompt "/antibody:review", Daily, folder ${home}, permission mode Auto.`);
+      say('It runs under the app\'s own login while the app is open (a run missed while it was closed catches up when it starts).\n');
+      say(`Without the app, let the OS run: ${run}`);
+      say('from the data folder. It uses the claude CLI\'s own login, not the app\'s, so check that `claude -p "hi"` works');
       say('in a terminal first; for a login that lasts, run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN to it.');
-      say('Run the review from the data folder, so its edits stay inside the working directory.');
-      say('Never use --permission-mode bypassPermissions for it: the review must stay inside its allow list.\n');
+      say('Auto mode needs a model that supports it, and an organization can turn it off. Without it, nothing unattended');
+      say('can write under .claude: set ANTIBODY_HOME to a folder outside it, for Claude Code and for the job.');
+      say('Never use bypassPermissions for it: it approves everything no deny rule names, so nothing checks what the review runs.\n');
       // PowerShell, not schtasks: \" inside a PowerShell string isn't an escape, so the old schtasks line
-      // broke there. Single quotes take everything literally; a ' in the path doubles.
+      // broke there. Single quotes take everything literally; a ' in the path doubles. -Force replaces a
+      // job registered by an older antibody, which ran in acceptEdits mode.
       const ps = (s) => `'${s.replace(/'/g, "''")}'`;
-      if (process.platform === 'win32') say(`Windows (Task Scheduler, daily 09:00; paste into PowerShell):\n  Register-ScheduledTask -TaskName antibody-review -Trigger (New-ScheduledTaskTrigger -Daily -At 9am) -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument ${ps(`/c ${run}`)} -WorkingDirectory ${ps(home)})\n  Try it now: Start-ScheduledTask antibody-review; then Get-ScheduledTaskInfo antibody-review shows LastTaskResult (0 is success).`);
-      else if (process.platform === 'darwin') say(`macOS: add a launchd agent, or cron:\n  crontab -e\n  0 9 * * * cd "${home}" && ${run} >> "${home}/reviews/cron.log" 2>&1`);
-      else say(`Linux (cron, daily 09:00):\n  crontab -e\n  0 9 * * * cd "${home}" && ${run} >> "${home}/reviews/cron.log" 2>&1`);
+      const cron = `0 9 * * * cd "${home}" && ${run} >> "${home}/reviews/cron.log" 2>&1`;
+      if (process.platform === 'win32') say(`Windows (Task Scheduler, daily 09:00; paste into PowerShell; it replaces an older antibody-review task):\n  Register-ScheduledTask -Force -TaskName antibody-review -Trigger (New-ScheduledTaskTrigger -Daily -At 9am) -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument ${ps(`/c ${run}`)} -WorkingDirectory ${ps(home)})\n  Try it now: Start-ScheduledTask antibody-review; then Get-ScheduledTaskInfo antibody-review shows LastTaskResult (0 is success).\n  Using the desktop app's task instead? Remove the OS one: Unregister-ScheduledTask antibody-review -Confirm:$false`);
+      else if (process.platform === 'darwin') say(`macOS: add a launchd agent, or cron (crontab -e; replace any older antibody line):\n  ${cron}`);
+      else say(`Linux (cron, daily 09:00; crontab -e; replace any older antibody line):\n  ${cron}`);
+      say(`\nAfter the first run, ${CLI} doctor says whether the review was refused any writes or couldn't sign in.`);
       return;
     }
 

@@ -41,7 +41,7 @@ You need Claude Code and Node 18 or later (CI runs the suite on Linux, macOS and
 
 3. **Run that command in your own terminal.** It looks like `node "<plugin folder>/bin/antibody.mjs" permissions --apply`. It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds antibody's permission entries and the line that loads its learned rules. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
 
-Then schedule the review daily: in the desktop app, a scheduled task with the prompt `/antibody:review`; otherwise `antibody schedule` prints an OS task. If the review hasn't run for two days, antibody reminds you.
+Then schedule the review daily: in the desktop app, a scheduled task with the prompt `/antibody:review`, the data folder as its folder, and permission mode Auto; otherwise `antibody schedule` prints an OS task. If the review hasn't run for two days, antibody reminds you.
 
 To do it all by hand instead, see [Setting up by hand](#setting-up-by-hand).
 
@@ -88,7 +88,7 @@ The new version loads in your next session. `DISABLE_AUTOUPDATER=1` or `DISABLE_
 1. **`antibody init`** creates the data folder (`~/.claude/antibody`, or `$ANTIBODY_HOME`) and picks packs for your OS. Claude Code puts the plugin's `bin/` on PATH for its Bash tool, and some versions do the same for PowerShell. If the shell says `antibody` isn't found, or you're in your own terminal, use `node ~/.claude/plugins/cache/antibody/antibody/<version>/bin/antibody.mjs` in its place.
 2. **`antibody permissions`** lists what's missing: the permission entries for `~/.claude/settings.json` and the `@~/.claude/antibody/learned.md` line for `~/.claude/CLAUDE.md`. Add them by hand (merge the entries into your existing `allow` and `deny` lists), or run it again with `--apply`, in your own terminal, to back the files up and add them.
 3. **`antibody doctor`** checks the install.
-4. **Schedule the review daily** (see step 3 above). `antibody schedule` prints the command for your OS; it runs the `claude` CLI, which needs its own login. A daily run means a mistake Claude made today has a fix or a rule by tomorrow.
+4. **Schedule the review daily** (see step 3 above). `antibody schedule` prints the command for your OS; it runs the `claude` CLI in Auto mode, which needs its own login. A daily run means a mistake Claude made today has a fix or a rule by tomorrow.
 
 ## Packs
 
@@ -196,7 +196,7 @@ The review asks you only what needs your authority: a permission, security or se
 
 Event text is treated strictly as data. If the data folder is a git repo, each run is one commit, so `git revert` undoes a bad run.
 
-Run it unattended with `--permission-mode acceptEdits` from the data folder, never `bypassPermissions`.
+Run it unattended in Auto mode, from the data folder: the desktop app's scheduled task set to Auto, or `claude -p "/antibody:review" --permission-mode auto`. Claude Code protects everything under `.claude`, the data folder included: allow rules don't approve writes there, and `default` or `acceptEdits` mode refuses every write an unattended run makes. Never use `bypassPermissions`: it approves everything no deny rule names, so nothing checks what the review runs. `antibody doctor` fails when the newest review run was refused writes to the data folder or couldn't sign in, or when an OS job runs the review in a mode that can't write. To keep the data folder outside `.claude`, set `ANTIBODY_HOME` for Claude Code and the scheduled job; antibody then also adds `Edit` allow entries for it.
 
 ## Safety model
 
