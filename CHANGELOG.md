@@ -2,7 +2,7 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
-## Unreleased
+## 0.10.0 (2026-12-03)
 
 - **The scheduled review can write its own files** ([#25](https://github.com/MichaelLeeHobbs/antibody/issues/25)). `antibody schedule` told you to run `claude -p "/antibody:review" --permission-mode acceptEdits`. Claude Code protects everything under `.claude`, and in `acceptEdits` mode an unattended run has every write there refused; allow rules can't approve them. Now:
   - **`antibody schedule` recommends Auto mode on every OS.** First choice is the desktop app's scheduled task with the data folder as its folder and permission mode Auto. Without the app, the Task Scheduler, cron and launchd commands run `--permission-mode auto`. The Windows command uses `-Force`, so it replaces the old `antibody-review` task.
