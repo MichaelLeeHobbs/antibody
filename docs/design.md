@@ -10,7 +10,7 @@ antibody grew out of a hand-built "failure ledger": every session searched and a
 
 So:
 
-- **Capture is automatic.** A session's only optional duty is a one-line `note`.
+- **Capture is automatic.** A session's one duty is to answer each event with a one-line `note` (see "Notes").
 - **Recall at the moment of failure.** The failure hook matches the event against issue matchers and returns the fix as context.
 - **Rules are data where they can be.** The healer adds and tunes JSON rules, and ports a guard's checks into data rules when they fit (`guard port`, checked against the guard on every logged command).
 - **Healing needs no person.** The person often doesn't use the tools Claude fails with, so a fix waiting on their approval is a fix that never lands. When a fix needs code in antibody's own files (a local guard, an agent helper in `~/.claude/bin`), the healer writes a patch and applies it itself with `apply`, which backs the files up, runs `antibody test` and the patch's own checks, and puts everything back if they get worse. That keeps the risk of unattended code (it learns from untrusted event text) bounded by evidence instead of by a person who lacks context. Changes outside antibody's files (`~/.claude/CLAUDE.md`, settings, permissions) still go to a person.
@@ -30,6 +30,17 @@ A hang isn't a failure: the call never errors. Either the person presses stop or
 ## A stale task list
 
 A long run can do the work and still look stuck: the person checks the task list (TodoWrite, the Task tools, or the desktop app's `update_plan`), and the list can sit on step one for hours while commits and PRs land. antibody records when a session last touched its list. When a commit, push, PR create/merge or Jira transition lands and the list is older than `stalePlanMs` (15 minutes), the model is reminded to update it, at most once per `stalePlanMs`, and a `stale-plan` event is logged. A session that never keeps a list hears nothing. How long a turn runs is not checked: a long turn is often what the person asked for.
+
+## Notes
+
+A note is the session's answer to an event, and it has a type: `fix` (what worked, the default), `test` (the person's test, lint or typecheck run failed because it found something, which is its job) or `intended` (the failure was expected). Only `fix` notes are evidence: the review leaves an event answered as `test` or `intended` out of everything it learns from. The agent knows which kind a failure was, so no pattern has to guess which failures are test runs.
+
+Asking only at the failure, before the fix is known, got a note on 29% of failures (Nov 25 to Dec 2, 2026), against 97% for stalls, which ask for an answer on the spot. So antibody asks at the two moments an answer is in hand:
+
+- **At the recovery.** When the call that worked runs, the hook says so and gives the note command for the failed event.
+- **At the end of the turn.** The Stop hook lists the session's failures and timeouts since its last check that have no note (directly, or on their recovery), and blocks once. It records what it showed and the time of the check, so the same events never block twice, and it never blocks the continuation a Stop hook forced (`stop_hook_active`). A failure that matched a known issue is skipped: its prompt asked for a note only if the known fix didn't work. `"noteCheck": false` turns the check off.
+
+The report shows the note rate by category (failures, failures with a recovery, stalls) and lists failures that recovered with no note, with the call that worked next as the likely fix.
 
 ## Parsing shell without a shell
 

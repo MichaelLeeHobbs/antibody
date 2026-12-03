@@ -1,4 +1,4 @@
-// antibody's one hook entry point, for SessionStart, PreToolUse, PostToolUse and PostToolUseFailure.
+// antibody's one hook entry point, for SessionStart, PreToolUse, PostToolUse, PostToolUseFailure and Stop.
 // It must never break a session: every error is swallowed and the hook exits 0, which lets the
 // call through.
 import { spawn } from 'node:child_process';
@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { PLUGIN_ROOT, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
-import { append, errorText, isNoise, isRealTraffic, redact, signature, commandHead } from '../lib/events.mjs';
+import { append, errorText, isNoise, isRealTraffic, notesByTarget, redact, signature, commandHead } from '../lib/events.mjs';
 import { evaluate, loadRules, makeContext } from '../lib/rules.mjs';
-import { findMatches } from '../lib/issues.mjs';
+import { findMatches, listIssues } from '../lib/issues.mjs';
 import { dialectFor, stages } from '../lib/shell.mjs';
 import { checkEnabled, due, mayTell, notice, whatsNew } from '../lib/update.mjs';
 
@@ -102,10 +102,31 @@ async function pre(input) {
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });
 }
 
-function remember(input, ev) {
+function remember(input, ev, known) {
   // Watch the next few calls in this session for the one that worked. ev is the redacted copy.
-  writeFileSync(stateFile('sessions', `${safe(input.session_id)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, left: config().recoveryWindow }));
+  writeFileSync(stateFile('sessions', `${safe(input.session_id)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow }));
 }
+
+// The log can run to megabytes and these hooks run every turn, so lines are filtered as text before
+// any is parsed.
+function scanEvents(keep) {
+  let text;
+  try { text = readFileSync(paths().events, 'utf8'); } catch { return []; }
+  const out = [];
+  for (const line of text.split('\n')) {
+    if (!line || !keep(line)) continue;
+    try { out.push(JSON.parse(line)); } catch {}
+  }
+  return out;
+}
+const isNote = (line) => line.includes('"kind":"note"');
+const answered = (ids) => {
+  const notes = notesByTarget(scanEvents((l) => isNote(l) || (l.includes('"kind":"recovery"') && ids.some((id) => l.includes(id)))));
+  return ids.some((id) => notes.has(id));
+};
+
+const ANSWER_TYPES = 'If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
+const oneLine = (s, n = 120) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
 function failure(input) {
   const tool = input.tool_name;
@@ -121,14 +142,14 @@ function failure(input) {
   const kind = interrupt ? 'interrupt' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
   const ev = append(interrupt ? { ...base, kind, signature: signature(tool, command, 'interrupted') } : { ...base, kind, error: text, signature: signature(tool, command, text) });
   if (kind === 'noise') return;
-  if (!interrupt) remember(input, ev);
   const hits = findMatches(ev);
+  if (!interrupt) remember(input, ev, hits.length > 0);
   const lines = [];
   for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${i.fix || 'no fix recorded yet; see the issue file.'}`);
   lines.push(
     hits.length
       ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${CLI} note ${ev.id} "<what did work>"`
-      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${CLI} note ${ev.id} "<the fix>"`,
+      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${CLI} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
   );
   if (kind === 'timeout') lines.unshift('This call timed out. If it was waiting for input (a command with no file operand reads stdin), name the file or add `< /dev/null`.');
   out({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: lines.join('\n') } });
@@ -208,6 +229,13 @@ async function post(input) {
       if (head(now) === head(m.command) && now !== m.command) {
         append({ kind: 'recovery', session_id: input.session_id, cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
+        // Asking at the failure, before the fix is known, got a note on under a third of failures; now is
+        // when the fix is in hand. A known issue's prompt already asked for a note only if its fix failed.
+        if (!m.known && !answered([m.event])) {
+          context.push(
+            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${CLI} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
+          );
+        }
       } else if (--m.left <= 0) rmSync(sf, { force: true });
       else writeFileSync(sf, JSON.stringify(m));
     }
@@ -220,7 +248,7 @@ async function post(input) {
     const ev = append({ kind: 'stall', session_id: input.session_id, cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, signature: signature('Bash', bg?.command, 'stall') });
     context.push(
       `antibody logged this stop as a possible stall (event ${ev.id}${bg ? `: \`${String(bg.command).slice(0, 120)}\`` : ''}). ` +
-        `If the task hung or misbehaved, record why in one line: ${CLI} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${CLI} note ${ev.id} "intended"`,
+        `If the task hung or misbehaved, record why in one line: ${CLI} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${CLI} note ${ev.id} --type intended "<why you stopped it>"`,
     );
   }
   // Packs can add their own after-call checks (windows-orphans names leftover dev servers).
@@ -234,6 +262,36 @@ async function post(input) {
     } catch {}
   }
   if (context.length) out({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context.join('\n') } });
+}
+
+// At the end of a turn, failures this session left without a note are listed once, so they don't
+// slip by. Each check covers only events since the last one, and a continuation that a Stop hook
+// forced (stop_hook_active) is never blocked, so this can't loop.
+const STOP_KINDS = new Set(['failure', 'timeout']);
+const STOP_LIST = 8;
+function stop(input) {
+  if (!isRealTraffic(input) || config().noteCheck === false || input.stop_hook_active) return;
+  const f = stateFile('stop', `${safe(input.session_id)}.json`);
+  const s = readJson(f) || {};
+  const now = new Date().toISOString();
+  const since = s.checkedAt || new Date(Date.now() - DAY).toISOString();
+  const sid = `"session_id":${JSON.stringify(input.session_id)}`;
+  const evs = scanEvents((l) => isNote(l) || l.includes(sid));
+  const notes = notesByTarget(evs);
+  const shown = new Set(s.shown || []);
+  let issues;
+  const known = (e) => findMatches(e, (issues ??= listIssues({ archived: true }))).length > 0;
+  const open = evs.filter((e) => e.session_id === input.session_id && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
+  writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
+  if (!open.length) return;
+  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 100)}\`\n  ${CLI} note ${e.id} "<the fix>"`);
+  if (open.length > STOP_LIST) lines.push(`- and ${open.length - STOP_LIST} more (antibody report lists them)`);
+  out({
+    decision: 'block',
+    reason:
+      `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this session ${open.length === 1 ? 'has' : 'have'} no note yet. Answer each in one line before you finish: the fix, or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected).\n` +
+      `${lines.join('\n')}\nantibody asks once: it won't stop you again for these.`,
+  });
 }
 
 // The review is meant to run daily. Two days without one (counted from the first session if there has
@@ -280,6 +338,7 @@ try {
   else if (event === 'PreToolUse') await pre(input);
   else if (event === 'PostToolUseFailure') failure(input);
   else if (event === 'PostToolUse') await post(input);
+  else if (event === 'Stop') stop(input);
 } catch {
   // never let antibody break a session
 }

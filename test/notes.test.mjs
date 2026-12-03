@@ -1,0 +1,181 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { HOOK, ROOT, call, cli, hook, tempHome } from './helpers.mjs';
+import { notesByTarget, noteType, parseNote } from '../lib/events.mjs';
+
+const events = (env) => {
+  const f = join(env.ANTIBODY_HOME, 'events.jsonl');
+  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+};
+const stop = (env, extra = {}) => {
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'test-session', cwd: '/repo', ...extra }), env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout ? JSON.parse(r.stdout) : null;
+};
+const fail = (env, command, error = 'Exit code 2\nerror: no such thing') => hook(env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command }), error });
+const idIn = (text) => text.match(/event (e\w+)/)[1];
+
+test('the note type comes from --type or from a test:/intended: prefix, and defaults to fix', () => {
+  assert.deepEqual(parseNote('quote the glob'), { type: 'fix', text: 'quote the glob' });
+  assert.deepEqual(parseNote('test: vitest found a real regression'), { type: 'test', text: 'vitest found a real regression' });
+  assert.deepEqual(parseNote('Intended: probing for the file'), { type: 'intended', text: 'probing for the file' });
+  assert.deepEqual(parseNote('intended'), { type: 'intended', text: 'intended' }, 'the bare word older stall prompts asked for');
+  assert.equal(parseNote('testing showed the path was wrong').type, 'fix', 'only the word followed by a colon counts');
+  assert.equal(parseNote('test run needs --run').type, 'fix');
+  assert.deepEqual(parseNote('test: x', 'fix'), { type: 'fix', text: 'test: x' }, 'the flag wins');
+  assert.equal(noteType({ text: 'test: old note' }), 'test', 'notes logged before types existed');
+  assert.equal(noteType({ type: 'intended', text: 'whatever' }), 'intended');
+
+  const h = tempHome();
+  cli(h.env, 'init');
+  const id = idIn(fail(h.env, 'pnpm test').additionalContext);
+  assert.match(cli(h.env, 'note', id, '--type', 'test', 'expected red test').out, /as test/);
+  assert.match(cli(h.env, 'note', '--type', 'intended', id, 'flag first').out, /as intended/);
+  assert.match(cli(h.env, 'note', id, 'test:', 'from the prefix').out, /as test/);
+  assert.match(cli(h.env, 'note', id, 'the real fix').out, /as fix/);
+  assert.deepEqual(events(h.env).filter((e) => e.kind === 'note').map((e) => [e.type, e.text, e.after]), [
+    ['test', 'expected red test', id], ['intended', 'flag first', id], ['test', 'from the prefix', id], ['fix', 'the real fix', id],
+  ]);
+  const bad = cli(h.env, 'note', id, '--type', 'oops', 'x');
+  assert.equal(bad.code, 1);
+  assert.match(bad.err, /--type is one of fix, test, intended/);
+  assert.equal(cli(h.env, 'note', id, 'x', '--type').code, 1, '--type with no value');
+  h.done();
+});
+
+test('a note on a recovery also answers the failure it followed', () => {
+  const map = notesByTarget([
+    { id: 'f1', kind: 'failure' }, { id: 'r1', kind: 'recovery', after: 'f1' }, { id: 'n1', kind: 'note', after: 'r1', text: 'x' },
+  ]);
+  assert.deepEqual([...map.keys()].sort(), ['f1', 'r1']);
+});
+
+test('the failure prompt offers --type test|intended, and the recovery asks for the note right away', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const out = fail(h.env, 'twg jira get --id MED-1');
+  assert.match(out.additionalContext, /Once you find what works/);
+  assert.match(out.additionalContext, /--type test or --type intended/);
+  const id = idIn(out.additionalContext);
+
+  const rec = hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'twg jira get MED-1' }), tool_response: 'ok' });
+  assert.match(rec.additionalContext, new RegExp(`that worked after event ${id} failed \\(\`twg jira get --id MED-1\`\\)`));
+  assert.match(rec.additionalContext, new RegExp(`note ${id} "<what changed>"`));
+  assert.match(rec.additionalContext, /--type test or --type intended/);
+  assert.ok(events(h.env).some((e) => e.kind === 'recovery' && e.after === id));
+
+  // Already noted: the recovery stays quiet.
+  const id2 = idIn(fail(h.env, 'gh pr view --bad').additionalContext);
+  cli(h.env, 'note', id2, 'drop --bad');
+  assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'gh pr view 3' }), tool_response: 'ok' }), null);
+  h.done();
+});
+
+test('a recovery after a known issue does not ask for a note', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'issues'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'issues', 'AB-0001.md'), '---\n' + JSON.stringify({ id: 'AB-0001', title: 'get takes keys positionally', when: { tool: 'Bash', command: 'jira\\s+get\\b.*--id' }, fix: 'Keys are positional.' }) + '\n---\n\nbody\n');
+  assert.match(fail(h.env, 'twg jira get --id MED-1').additionalContext, /Known issue AB-0001/);
+  assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'twg jira get MED-1' }), tool_response: 'ok' }), null);
+  assert.equal(stop(h.env), null, 'and the Stop check skips it');
+  h.done();
+});
+
+test('Stop blocks once for unnoted failures and never loops', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  assert.equal(stop(h.env), null, 'nothing logged, nothing to say');
+
+  const a = idIn(fail(h.env, 'ls src/*.zz').additionalContext);
+  const b = idIn(fail(h.env, 'pnpm lint').additionalContext);
+  const c = idIn(fail(h.env, 'cargo build').additionalContext);
+  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'make' }, { session_id: 'someone-else' }), error: 'Exit code 2\nerror: x' });
+  cli(h.env, 'note', c, 'add the feature flag');
+
+  const first = stop(h.env);
+  assert.equal(first.decision, 'block');
+  assert.match(first.reason, /2 failed calls in this session have no note yet/);
+  assert.match(first.reason, new RegExp(`- ${a} Bash: \`ls src/\\*\\.zz\`\\n  node ".*antibody\\.mjs" note ${a} "<the fix>"`));
+  assert.match(first.reason, new RegExp(`note ${b} `));
+  assert.doesNotMatch(first.reason, new RegExp(c), 'a noted failure is not listed');
+  assert.doesNotMatch(first.reason, /make/, 'another session\'s failure is not listed');
+  assert.match(first.reason, /--type test .* --type intended/);
+  const state = JSON.parse(readFileSync(join(h.env.ANTIBODY_HOME, 'state', 'stop', 'test-session.json'), 'utf8'));
+  assert.deepEqual(state.shown, [a, b], 'what was shown is recorded');
+
+  // The continuation the block forced, and any later stop, are not blocked again for the same events.
+  assert.equal(stop(h.env, { stop_hook_active: true }), null);
+  assert.equal(stop(h.env), null);
+  assert.equal(stop(h.env), null);
+
+  // A new failure in a later turn is listed on its own.
+  const d = idIn(fail(h.env, 'tsc -p .').additionalContext);
+  const again = stop(h.env);
+  assert.match(again.reason, /a failed call in this session has no note yet/);
+  assert.match(again.reason, new RegExp(d));
+  assert.doesNotMatch(again.reason, new RegExp(`${a}|${b}`));
+  assert.equal(stop(h.env), null);
+
+  // A failure during a forced continuation waits for the next real stop rather than blocking again.
+  const e = idIn(fail(h.env, 'go vet').additionalContext);
+  assert.equal(stop(h.env, { stop_hook_active: true }), null);
+  assert.match(stop(h.env).reason, new RegExp(e));
+
+  // A note through the recovery counts.
+  const f = idIn(fail(h.env, 'npm run bild').additionalContext);
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npm run build' }), tool_response: 'ok' });
+  const rec = events(h.env).find((x) => x.kind === 'recovery' && x.after === f);
+  cli(h.env, 'note', rec.id, 'typo in the script name');
+  assert.equal(stop(h.env), null);
+
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'config.json'), JSON.stringify({ noteCheck: false }));
+  fail(h.env, 'rustc x.rs');
+  assert.equal(stop(h.env), null, 'noteCheck false turns it off');
+  h.done();
+});
+
+test('the Stop hook is registered', () => {
+  const hooks = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
+  assert.match(hooks.Stop[0].hooks[0].command, /hook\.mjs" Stop$/);
+});
+
+test('the report shows the note rate, lists recovered-but-not-noted pairs, and leaves out test and intended answers', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const fixed = idIn(fail(h.env, 'twg get --id X-1').additionalContext);
+  cli(h.env, 'note', fixed, 'keys are positional');
+  const silent = idIn(fail(h.env, 'gh run lst').additionalContext);
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'gh run list' }), tool_response: 'ok' });
+  const red = idIn(fail(h.env, 'pnpm vitest run', 'Exit code 1\nFAIL src/a.test.ts expected 2').additionalContext);
+  cli(h.env, 'note', red, 'test: a real failing test in the project');
+  const meant = idIn(fail(h.env, 'test -f missing.txt', 'Exit code 1\nerror: missing').additionalContext);
+  cli(h.env, 'note', meant, '--type', 'intended', 'checking it is gone');
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch s.ts', run_in_background: true }), tool_response: 'Command running in background with ID: bash_1' });
+  const st = events(h.env);
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_1' }), tool_response: 'stopped' });
+  const stall = events(h.env).filter((e) => !st.some((x) => x.id === e.id)).find((e) => e.kind === 'stall');
+  cli(h.env, 'note', stall.id, 'intended');
+
+  const out = cli(h.env, 'report').out;
+  assert.match(out, /- failures: 3 of 4 noted \(75%\)/);
+  assert.match(out, /- failures with a recovery: 0 of 1 noted \(0%\)/);
+  assert.match(out, /- stalls: 1 of 1 noted \(100%\)/);
+  assert.match(out, /Answers: intended 2, fix 1, test 1\./);
+  assert.match(out, /## Recovered but not noted \(1 events\)/);
+  assert.match(out, new RegExp(`failed \\(${silent}\\): "gh run lst"\\n  worked: "gh run list"`));
+
+  const notCovered = out.split('## Not covered')[1].split('## Recovered')[0];
+  assert.match(notCovered, /twg get/);
+  assert.match(notCovered, /note: keys are positional/);
+  assert.doesNotMatch(notCovered, /vitest|missing\.txt/, 'test and intended answers take their events out of the review');
+  assert.doesNotMatch(out.split('## Stalls and interrupts')[1].split('## Issues')[0], /tsx watch/);
+  const sessionNotes = out.split('## Notes from sessions')[1];
+  assert.match(sessionNotes, /keys are positional/);
+  assert.doesNotMatch(sessionNotes, /real failing test|checking it is gone/);
+  assert.match(sessionNotes, /3 test and intended answers left out/);
+  h.done();
+});

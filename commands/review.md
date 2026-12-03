@@ -29,7 +29,8 @@ You are running antibody's review: a short, mostly unattended daily pass that tu
 4. **Cover what isn't covered.** For each group under "Not covered by any issue" that is a real failure of Claude's (not an expected non-zero exit, not a one-off network blip, and not a project defect: see "Only Claude's failures" above):
    - if an issue already describes it, add a `when` matcher to that issue so the next sighting gets the fix handed back;
    - otherwise write a new issue file and add it with `$CLI issue add <file>`. Include a `when` matcher (tool, kind, a `command` regex and/or an `error` regex, tight enough not to match unrelated calls) and a one-line `fix` that a session can act on immediately.
-   - Use the notes and "worked next" lines: they are what the session that hit it found. Prefer them over your own guess.
+   - Use the notes and "worked next" lines: they are what the session that hit it found. Prefer them over your own guess. The report already leaves out events a session answered as `test` or `intended` (not Claude's mistake); don't add them back.
+   - Read "Recovered but not noted" the same way: the session found the fix and didn't say so, and the `worked` call is the likely fix. Check that it really differs from the failed call in the way that matters before you write it into an issue.
 5. **Stalls.** For each stall, interrupt, timeout or slow call, decide whether the command could hang (it reads stdin with no input, it waits on a prompt, a server that never exits ran in the foreground, a wait loop has no timeout). If it could, make an issue for it and, where a data rule can catch the shape before it runs, add one.
 6. **Rules.** Add a data rule when the same mistake has 2 or more sightings, or 2 or more sessions, and the shape is mechanical. Prefer `rewrite` when the fix is certain and changes nothing else (a renamed flag, `-N` to `-n N`). Use `deny` with a message that names the right form when it isn't. Use `warn` for advice. Every new rule:
    - starts in `shadow` (`$CLI rule add` does this);
@@ -68,7 +69,7 @@ You are running antibody's review: a short, mostly unattended daily pass that tu
     - Files outside the data folder and `~/.claude/bin` (`~/.claude/CLAUDE.md`, files it links to, skills, agents) are the person's. Put the rule in `learned.md` instead. When only an edit there will do, it's a question (see "Questions"), not a patch. Never run `apply` on a patch that touches them: in auto mode antibody only warns about it.
 14. Write `reviews/<YYYY-MM-DD>.md` with these sections:
     - **Headline:** better or worse than the previous review, in one sentence.
-    - **Numbers:** events by kind, sessions, issues by status, rule hits, compared with the previous review.
+    - **Numbers:** events by kind, sessions, the note rate by category (failures, failures with a recovery, stalls), issues by status, rule hits, compared with the previous review.
     - **Fixed this run:** each item with its evidence (test output, replay summary, port dry run).
     - **Rules:** added, promoted, demoted, retired or ported (with the guard they replace).
     - **Code changed:** each patch applied this run: what it changes in plain words, the why, and the evidence (test and check results). The diff and backups are in the patch file and next to the changed files; don't repeat code here.
