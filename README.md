@@ -18,7 +18,7 @@ antibody is a Claude Code plugin that gives Claude an immune system for its own 
 
 | | |
 |---|---|
-| **Capture** 🔬 | Hooks log every failed tool call, interrupted call, killed background task and slow call to an event log. Sessions don't do any bookkeeping themselves. When a session commits, pushes, opens a PR or moves a card while its task list has sat unchanged for 15 minutes, it is reminded to update the list, so the progress you check isn't stuck on step one. |
+| **Capture** 🔬 | Hooks log every failed tool call, interrupted call, killed background task and slow call to an event log. Sessions keep no log of their own. Their one duty is to answer each failure with a one-line note: the fix, or `--type test` (a test, lint or typecheck run doing its job) or `--type intended`. antibody asks when the call that worked runs, and once more at the end of the turn for any failure still unanswered. When a session commits, pushes, opens a PR or moves a card while its task list has sat unchanged for 15 minutes, it is reminded to update the list, so the progress you check isn't stuck on step one. |
 | **Recall** 🧠 | When a call fails and the failure matches a known issue, antibody hands the fix straight back to the model in the same turn. That works in subagents too. |
 | **Prevent** 🛡️ | Before a shell command runs, rules can **rewrite** it (a certain, mechanical fix), **deny** it (naming the right form), **ask** the person (in auto mode antibody steps aside and leaves the call to Claude Code's own permission checks; in modes that never check, the ask is refused), or **warn**. |
 | **Learn** 📚 | A review command turns recent events, the "what worked next" pairs and session notes into issues and new rules. |
@@ -163,7 +163,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 
 `antibody help` lists everything. Where the plugin's `bin/` is on PATH, `bin/antibody` serves sh and Git Bash and `bin/antibody.cmd` serves PowerShell and cmd. Claude Code always adds it for the Bash tool; whether it does for PowerShell depends on the version. Anywhere `antibody` isn't found, run `node <plugin>/bin/antibody.mjs`.
 
-- `note`: what a session found;
+- `note [<event id>] [--type fix|test|intended]`: a session's answer to an event. The prefixes `test:` and `intended:` set the type too, and the review learns only from `fix` notes;
 - `issues`, `issue show|add|fix|seen|archive`, `search`;
 - `rules`, `rule add|promote|demote|retire`, `test`;
 - `guard port`: move a local guard's checks into data rules (see "Your own rules");
@@ -225,6 +225,7 @@ On a clean branch cut from an up-to-date main, run `npm run release -- 0.4.0`. I
 - Background-task ids are read from the Bash tool's response text, and the stop tool names checked are `TaskStop`, `KillShell` and `KillBash`. If your version words these differently, a stall is still logged, but without the command that hung.
 - Whether a person will see an `ask` is read from the hook input's `permission_mode`. In `auto` an ask makes no decision and reaches the model as a warning; in `bypassPermissions`, `dontAsk` or a mode antibody doesn't know, it becomes a deny. A Claude Code version that doesn't send the mode gets the plain `ask`.
 - `doctor` checks the plugin's files against the release manifest that ships next to them, which catches a partial or local change but not someone who rewrites both. `doctor --online` closes that by comparing the manifest with the one published at the release tag on GitHub. A copy installed from a commit made after the release (Claude Code installs from main, not from the tag) shows its changed files as a note, not a failure.
+- The end-of-turn note check tells a subagent's failures from its parent's by the `agent_id` Claude Code adds to a subagent's hook input. A version that doesn't send it lists a subagent's unnoted failures to the parent instead.
 - The session-start messages (update and review reminders) go out as the hook's `systemMessage`, which the CLI shows and the desktop app doesn't, and as context Claude passes on. In the desktop app you hear about them only through Claude's first reply.
 
 ## License

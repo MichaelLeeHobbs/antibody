@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
-import { append, commandHead, readEvents, redact, signature } from '../lib/events.mjs';
+import { NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
 import { compile, evaluate, loadRules, makeContext, testRule, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
@@ -60,7 +60,12 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   bug --submit <file> --title <title>   file the draft on GitHub with gh. A person asks for this;
                                         antibody asks them before it runs (in auto mode,
                                         Claude Code's own permission checks decide)
-  note [<event id>] <text...>           record what fixed (or caused) a failure, stall or block
+  note [<event id>] [--type fix|test|intended] <text...>
+                                        answer a failure, stall or block: what fixed (or caused) it
+                                        (fix, the default), or that it was a test, lint or typecheck
+                                        run doing its job (test) or expected (intended); the text
+                                        prefixes "test:" and "intended:" set the type too. The
+                                        review learns only from fix notes
   issues [--all]                        every issue with its computed status
   issue show <id>                       one issue in full
   issue add <file.md>                   add an issue (JSON front matter + Markdown body)
@@ -368,9 +373,12 @@ async function main() {
     }
 
     case 'note': {
+      const usage = `Usage: ${CLI} note [<event id>] [--type ${NOTE_TYPES.join('|')}] <what fixed it, or why it hung>`;
+      const given = opt('--type');
+      if (args.includes('--type') || (given !== null && !NOTE_TYPES.includes(given))) fail(`--type is one of ${NOTE_TYPES.join(', ')}.\n${usage}`);
       const id = /^e[0-9a-z]{8,}$/.test(args[0] || '') ? args.shift() : null;
-      const text = args.join(' ').trim();
-      if (!text) fail(`Usage: ${CLI} note [<event id>] <what fixed it, or why it hung>`);
+      const { type, text } = parseNote(args.join(' '), given);
+      if (!text) fail(usage);
       let target = id;
       if (!target) {
         const recent = readEvents({ since: days(1), kinds: ['failure', 'timeout', 'stall', 'interrupt', 'block', 'slow'] });
@@ -378,8 +386,8 @@ async function main() {
         const here = recent.filter((e) => String(e.cwd || '').replace(/\\/g, '/').toLowerCase() === cwd);
         target = (here.length ? here : recent).at(-1)?.id || null;
       }
-      const ev = append({ kind: 'note', after: target, text, cwd: process.cwd() });
-      say(`noted${target ? ` on ${target}` : ''} (${ev.id}). The review turns notes into fixes and rules.`);
+      const ev = append({ kind: 'note', type, after: target, text, cwd: process.cwd() });
+      say(`noted${target ? ` on ${target}` : ''} as ${type} (${ev.id}). ${type === 'fix' ? 'The review turns notes into fixes and rules.' : 'The review leaves this event out.'}`);
       return;
     }
 
@@ -833,9 +841,36 @@ function report(n, { rules, errors }) {
   p(`Events: ${kinds.map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}; ${sessions} sessions.`);
   if (errors.length) p(`Rule load errors: ${errors.join('; ')}`);
 
-  const troubles = events.filter((e) => ['failure', 'timeout', 'stall', 'interrupt', 'slow'].includes(e.kind));
-  const notes = events.filter((e) => e.kind === 'note');
+  // Only fix notes are evidence. An event a session answered as test or intended (and never as a fix)
+  // was not Claude's mistake, so it leaves the review's input altogether.
+  const byTarget = notesByTarget(all90);
+  const notesOn = (id) => byTarget.get(id) || [];
+  const isFix = (n) => noteType(n) === 'fix';
+  const dismissed = (e) => notesOn(e.id).length > 0 && !notesOn(e.id).some(isFix);
+  const allNotes = events.filter((e) => e.kind === 'note');
+  const notes = allNotes.filter(isFix);
   const recov = all90.filter((e) => e.kind === 'recovery');
+  const recoveryOf = new Map(recov.map((r) => [r.after, r]));
+
+  p();
+  p('## Note rate');
+  const rate = (label, xs) => {
+    const k = xs.filter((e) => notesOn(e.id).length).length;
+    p(`- ${label}: ${k} of ${xs.length} noted${xs.length ? ` (${Math.round((100 * k) / xs.length)}%)` : ''}`);
+  };
+  // A failure that matched a known issue was asked for a note only if the known fix failed, and the
+  // hooks never chase it, so it would count against the rate by design.
+  const everyIssue = listIssues({ archived: true });
+  const allFailed = events.filter((e) => e.kind === 'failure' || e.kind === 'timeout');
+  const failed = allFailed.filter((e) => !findMatches(e, everyIssue).length);
+  rate('failures', failed);
+  rate('failures with a recovery', failed.filter((e) => recoveryOf.has(e.id)));
+  rate('stalls', events.filter((e) => e.kind === 'stall'));
+  if (allFailed.length > failed.length) p(`(${allFailed.length - failed.length} more failures matched a known issue and aren't counted.)`);
+  const types = count(allNotes, noteType);
+  p(`Answers: ${types.map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}. Events answered only as test or intended are left out of everything below.`);
+
+  const troubles = events.filter((e) => ['failure', 'timeout', 'stall', 'interrupt', 'slow'].includes(e.kind) && !dismissed(e));
   const unexplained = troubles.filter((e) => !findMatches(e, issues).length);
   p();
   p(`## Not covered by any issue (${unexplained.length} events), most common first`);
@@ -844,17 +879,28 @@ function report(n, { rules, errors }) {
     const sess = new Set(ex.map((e) => e.session_id)).size;
     p(`- ${c}x in ${sess} session(s) [${ex[0].kind}] ${sig}`);
     p(`  e.g. ${ex[0].id}: ${JSON.stringify(ex[0].command ?? ex[0].input ?? '').slice(0, 200)}`);
-    for (const nt of notes.filter((x) => ex.some((e) => e.id === x.after)).slice(0, 3)) p(`  note: ${nt.text}`);
-    const r = recov.find((x) => ex.some((e) => e.id === x.after));
+    for (const nt of ex.flatMap((e) => notesOn(e.id)).filter(isFix).slice(0, 3)) p(`  note: ${nt.text}`);
+    const r = ex.map((e) => recoveryOf.get(e.id)).find(Boolean);
     if (r) p(`  worked next: ${JSON.stringify(r.command).slice(0, 200)}`);
+  }
+
+  const silent = failed.filter((e) => recoveryOf.has(e.id) && !notesOn(e.id).length);
+  p();
+  p(`## Recovered but not noted (${silent.length} events): the call that worked next is the likely fix`);
+  if (!silent.length) p('None.');
+  for (const [sig, c] of count(silent, (e) => e.signature || `${e.tool} | ${e.kind}`).slice(0, 20)) {
+    const ex = silent.find((e) => (e.signature || `${e.tool} | ${e.kind}`) === sig);
+    p(`- ${c}x ${sig}`);
+    p(`  failed (${ex.id}): ${JSON.stringify(ex.command ?? ex.input ?? '').slice(0, 200)}`);
+    p(`  worked: ${JSON.stringify(recoveryOf.get(ex.id).command ?? '').slice(0, 200)}`);
   }
 
   p();
   p('## Stalls and interrupts');
-  const stalls = events.filter((e) => ['stall', 'interrupt', 'timeout', 'slow'].includes(e.kind));
+  const stalls = events.filter((e) => ['stall', 'interrupt', 'timeout', 'slow'].includes(e.kind) && !dismissed(e));
   if (!stalls.length) p('None.');
   for (const e of stalls.slice(-20)) {
-    const nt = notes.find((x) => x.after === e.id);
+    const nt = notesOn(e.id).find(isFix);
     p(`- ${e.ts.slice(0, 16)} ${e.kind}${e.ranMs ? ` after ${Math.round(e.ranMs / 1000)}s` : ''}: ${JSON.stringify(e.command ?? e.task ?? '').slice(0, 160)}${nt ? `\n  note: ${nt.text}` : ''}`);
   }
 
@@ -874,7 +920,7 @@ function report(n, { rules, errors }) {
     const ev = acts.filter((e) => e.rule === r.id);
     if (!ev.length && r.state !== 'shadow') continue;
     const sess = new Set(ev.map((e) => e.session_id)).size;
-    const disputed = notes.filter((x) => ev.some((e) => e.id === x.after));
+    const disputed = ev.flatMap((e) => notesOn(e.id)).filter(isFix);
     let line = `- ${r.id} [${r.state} ${r.action}] ${ev.length} hits in ${sess} sessions`;
     if (r.state === 'shadow') {
       const { minHits, minSessions } = config().promote;
@@ -889,6 +935,7 @@ function report(n, { rules, errors }) {
   p('## Notes from sessions');
   if (!notes.length) p('None.');
   for (const nt of notes.slice(-20)) p(`- ${nt.ts.slice(0, 16)}${nt.after ? ` on ${nt.after}` : ''}: ${nt.text}`);
+  if (allNotes.length > notes.length) p(`(${allNotes.length - notes.length} test and intended answers left out.)`);
   return out.join('\n');
 }
 

@@ -13,16 +13,24 @@ antibody watches tool calls. It logs failures, stalls and blocks by itself. Befo
 - **antibody says a call is for the person, and leaves it to Claude Code's permission checks (auto mode).** Go ahead only if the person asked for it or approved it in this conversation; otherwise stop and ask them.
 - **A call was rewritten.** The context says what changed (for example `tail -5 a b` became `tail -n 5 a b`). The rewritten command is what ran.
 - **A failure came back with "Known issue AB-…".** Try that fix first. If it doesn't work, note what did.
-- **You stopped a task and antibody logged a possible stall.** If the task hung or misbehaved, note why it hung. If you stopped it on purpose, note "intended".
+- **You stopped a task and antibody logged a possible stall.** If the task hung or misbehaved, note why it hung. If you stopped it on purpose, note it with `--type intended`.
 - **Your task list hasn't changed while you committed, pushed, opened a PR or moved a card.** The person checks progress on that list. Update it so it shows the step you are on; if it already does, carry on.
 
 ## Notes are the one thing to do
 
-When you work out what actually fixed a failure, or why something hung, record it in one line with the note command antibody printed (it includes the event id):
+Answer every event antibody logs in one line. The one exception is a known issue whose fix worked: its message asks for a note only if the fix didn't. Use the note command antibody printed (it includes the event id). antibody asks when the call that worked runs, and once more at the end of your turn for any failure still unanswered.
 
 ```
 antibody note <event id> "grep had no file operand and waited on stdin; name the file"
+antibody note <event id> --type test "vitest found a real regression in the project"
+antibody note <event id> --type intended "checking that the file is gone"
 ```
+
+- **fix** (the default): what worked, or why it hung.
+- **test**: the person's test, lint or typecheck run failed because it found something. That is the run doing its job, not your mistake.
+- **intended**: the failure was expected (a probe, a check that something is absent, a task you stopped on purpose).
+
+The text prefixes `test:` and `intended:` set the type too. The review learns only from fix notes.
 
 Write the fix, not the story. If the note text has backticks or quotes, keep them out of the shell: write the text to a file with the Write tool, then pass `"$(cat <file>)"`. The review turns notes into issues and rules. Don't edit antibody's files, its event log or the settings to "fix" a rule. Those changes belong to the review and to the person.
 
