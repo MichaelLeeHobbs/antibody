@@ -18,7 +18,7 @@ antibody watches tool calls. It logs failures, stalls and blocks by itself. Befo
 
 ## Notes are the one thing to do
 
-Answer every event antibody logs, with no exceptions, in one line with the note command antibody printed (it includes the event id). antibody asks when the call that worked runs, and once more at the end of your turn for any failure still unanswered.
+Answer every event antibody logs in one line. The one exception is a known issue whose fix worked: its message asks for a note only if the fix didn't. Use the note command antibody printed (it includes the event id). antibody asks when the call that worked runs, and once more at the end of your turn for any failure still unanswered.
 
 ```
 antibody note <event id> "grep had no file operand and waited on stdin; name the file"

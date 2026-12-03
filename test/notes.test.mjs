@@ -39,6 +39,8 @@ test('the note type comes from --type or from a test:/intended: prefix, and defa
   assert.deepEqual(events(h.env).filter((e) => e.kind === 'note').map((e) => [e.type, e.text, e.after]), [
     ['test', 'expected red test', id], ['intended', 'flag first', id], ['test', 'from the prefix', id], ['fix', 'the real fix', id],
   ]);
+  cli(h.env, 'note', id, '--type', 'fix', 'test: a step named test');
+  assert.deepEqual([events(h.env).at(-1).type, events(h.env).at(-1).text], ['fix', 'test: a step named test'], 'with --type the text is kept as written');
   const bad = cli(h.env, 'note', id, '--type', 'oops', 'x');
   assert.equal(bad.code, 1);
   assert.match(bad.err, /--type is one of fix, test, intended/);
@@ -138,9 +140,54 @@ test('Stop blocks once for unnoted failures and never loops', () => {
   h.done();
 });
 
-test('the Stop hook is registered', () => {
+test('Stop: test and intended answers count, non-shell failures show their error, and a long list is cut', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const t = idIn(fail(h.env, 'pnpm test').additionalContext);
+  const i = idIn(fail(h.env, 'test -d gone').additionalContext);
+  cli(h.env, 'note', t, 'test: a real regression');
+  cli(h.env, 'note', i, '--type', 'intended', 'checking it is gone');
+  const edit = hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Edit', { file_path: '/x.ts', old_string: 'a', new_string: 'b' }), error: 'String to replace not found in file.' });
+  const e = idIn(edit.additionalContext);
+  const out = stop(h.env);
+  assert.match(out.reason, /a failed call in this session/);
+  assert.match(out.reason, new RegExp(`- ${e} Edit: \`String to replace not found in file\\.\``));
+
+  for (let k = 0; k < 10; k++) fail(h.env, `cmd${k} --x`);
+  const many = stop(h.env);
+  assert.match(many.reason, /10 failed calls/);
+  assert.equal((many.reason.match(/ note e\w+ "<the fix>"/g) || []).length, 8);
+  assert.match(many.reason, /- and 2 more/);
+  h.done();
+});
+
+test('a subagent is asked about its own failures at SubagentStop, and its parent is not', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const sub = { agent_id: 'agent-7', agent_type: 'general-purpose' };
+  const s = idIn(hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'ls nope' }, sub), error: 'Exit code 2\nno such file' }).additionalContext);
+  assert.equal(events(h.env).at(-1).agent_id, 'agent-7');
+  const p = idIn(fail(h.env, 'cat missing').additionalContext);
+
+  const parent = stop(h.env);
+  assert.match(parent.reason, new RegExp(p));
+  assert.doesNotMatch(parent.reason, new RegExp(s));
+  const child = stop(h.env, { hook_event_name: 'SubagentStop', ...sub });
+  assert.match(child.reason, /a failed call in this subagent/);
+  assert.match(child.reason, new RegExp(s));
+  assert.doesNotMatch(child.reason, new RegExp(p));
+  assert.equal(stop(h.env, { hook_event_name: 'SubagentStop', ...sub }), null);
+
+  // The subagent's recovery watch is its own: the parent's next call isn't taken as its fix.
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'ls src' }), tool_response: 'ok' });
+  assert.ok(!events(h.env).some((x) => x.kind === 'recovery' && x.after === s));
+  h.done();
+});
+
+test('the Stop and SubagentStop hooks are registered', () => {
   const hooks = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks;
   assert.match(hooks.Stop[0].hooks[0].command, /hook\.mjs" Stop$/);
+  assert.match(hooks.SubagentStop[0].hooks[0].command, /hook\.mjs" SubagentStop$/);
 });
 
 test('the report shows the note rate, lists recovered-but-not-noted pairs, and leaves out test and intended answers', () => {
@@ -160,8 +207,15 @@ test('the report shows the note rate, lists recovered-but-not-noted pairs, and l
   const stall = events(h.env).filter((e) => !st.some((x) => x.id === e.id)).find((e) => e.kind === 'stall');
   cli(h.env, 'note', stall.id, 'intended');
 
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'issues'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'issues', 'AB-0001.md'), '---\n' + JSON.stringify({ id: 'AB-0001', title: 'known', when: { tool: 'Bash', command: '^knowncmd\\b' }, fix: 'x' }) + '\n---\n\nbody\n');
+  fail(h.env, 'knowncmd --a');
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'knowncmd --b' }), tool_response: 'ok' });
+
   const out = cli(h.env, 'report').out;
   assert.match(out, /- failures: 3 of 4 noted \(75%\)/);
+  assert.match(out, /\(1 more failures matched a known issue and aren't counted\.\)/);
+  assert.doesNotMatch(out.split('## Recovered')[1].split('## Stalls')[0], /knowncmd/, 'a known issue\'s recovery is not listed as unnoted');
   assert.match(out, /- failures with a recovery: 0 of 1 noted \(0%\)/);
   assert.match(out, /- stalls: 1 of 1 noted \(100%\)/);
   assert.match(out, /Answers: intended 2, fix 1, test 1\./);

@@ -858,10 +858,15 @@ function report(n, { rules, errors }) {
     const k = xs.filter((e) => notesOn(e.id).length).length;
     p(`- ${label}: ${k} of ${xs.length} noted${xs.length ? ` (${Math.round((100 * k) / xs.length)}%)` : ''}`);
   };
-  const failed = events.filter((e) => e.kind === 'failure' || e.kind === 'timeout');
+  // A failure that matched a known issue was asked for a note only if the known fix failed, and the
+  // hooks never chase it, so it would count against the rate by design.
+  const everyIssue = listIssues({ archived: true });
+  const allFailed = events.filter((e) => e.kind === 'failure' || e.kind === 'timeout');
+  const failed = allFailed.filter((e) => !findMatches(e, everyIssue).length);
   rate('failures', failed);
   rate('failures with a recovery', failed.filter((e) => recoveryOf.has(e.id)));
   rate('stalls', events.filter((e) => e.kind === 'stall'));
+  if (allFailed.length > failed.length) p(`(${allFailed.length - failed.length} more failures matched a known issue and aren't counted.)`);
   const types = count(allNotes, noteType);
   p(`Answers: ${types.map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}. Events answered only as test or intended are left out of everything below.`);
 
@@ -879,7 +884,6 @@ function report(n, { rules, errors }) {
     if (r) p(`  worked next: ${JSON.stringify(r.command).slice(0, 200)}`);
   }
 
-  // The session found the fix and moved on without saying so: the call that worked is the best guess.
   const silent = failed.filter((e) => recoveryOf.has(e.id) && !notesOn(e.id).length);
   p();
   p(`## Recovered but not noted (${silent.length} events): the call that worked next is the likely fix`);

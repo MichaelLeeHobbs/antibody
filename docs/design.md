@@ -38,9 +38,9 @@ A note is the session's answer to an event, and it has a type: `fix` (what worke
 Asking only at the failure, before the fix is known, got a note on 29% of failures (Nov 25 to Dec 2, 2026), against 97% for stalls, which ask for an answer on the spot. So antibody asks at the two moments an answer is in hand:
 
 - **At the recovery.** When the call that worked runs, the hook says so and gives the note command for the failed event.
-- **At the end of the turn.** The Stop hook lists the session's failures and timeouts since its last check that have no note (directly, or on their recovery), and blocks once. It records what it showed and the time of the check, so the same events never block twice, and it never blocks the continuation a Stop hook forced (`stop_hook_active`). A failure that matched a known issue is skipped: its prompt asked for a note only if the known fix didn't work. `"noteCheck": false` turns the check off.
+- **At the end of the turn.** The Stop hook lists the session's failures and timeouts since its last check that have no note (directly, or on their recovery), and blocks once. It records what it showed and the time of the check, so the same events never block twice, and it never blocks the continuation a Stop hook forced (`stop_hook_active`). A failure that matched a known issue is skipped: its prompt asked for a note only if the known fix didn't work. A subagent's calls carry its `agent_id`, and `SubagentStop` asks the subagent about them, so the parent's Stop is never asked about calls it didn't make. `"noteCheck": false` turns the check off.
 
-The report shows the note rate by category (failures, failures with a recovery, stalls) and lists failures that recovered with no note, with the call that worked next as the likely fix.
+The report shows the note rate by category (failures, failures with a recovery, stalls; failures that matched a known issue aren't counted) and lists failures that recovered with no note, with the call that worked next as the likely fix.
 
 ## Parsing shell without a shell
 

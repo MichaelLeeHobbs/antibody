@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { PLUGIN_ROOT, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
-import { append, errorText, isNoise, isRealTraffic, notesByTarget, redact, signature, commandHead } from '../lib/events.mjs';
+import { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } from '../lib/events.mjs';
 import { evaluate, loadRules, makeContext } from '../lib/rules.mjs';
 import { findMatches, listIssues } from '../lib/issues.mjs';
 import { dialectFor, stages } from '../lib/shell.mjs';
@@ -29,6 +29,9 @@ const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } ca
 
 // A call's id: the hook's tool_use_id, or a hash of what was called.
 const callId = (input) => safe(input.tool_use_id || createHash('sha1').update(JSON.stringify([input.tool_name, input.tool_input])).digest('hex').slice(0, 16));
+// Claude Code gives a subagent's calls the parent's session_id and adds agent_id, so the recovery
+// watch and the Stop check are kept per agent: a parent is never asked about calls it didn't make.
+const who = (input) => safe(input.session_id) + (input.agent_id ? `-${safe(input.agent_id)}` : '');
 const callFile = (input) => stateFile('calls', `${safe(input.session_id)}-${callId(input)}.json`);
 
 function startedAt(input) {
@@ -104,24 +107,12 @@ async function pre(input) {
 
 function remember(input, ev, known) {
   // Watch the next few calls in this session for the one that worked. ev is the redacted copy.
-  writeFileSync(stateFile('sessions', `${safe(input.session_id)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow }));
+  writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow }));
 }
 
-// The log can run to megabytes and these hooks run every turn, so lines are filtered as text before
-// any is parsed.
-function scanEvents(keep) {
-  let text;
-  try { text = readFileSync(paths().events, 'utf8'); } catch { return []; }
-  const out = [];
-  for (const line of text.split('\n')) {
-    if (!line || !keep(line)) continue;
-    try { out.push(JSON.parse(line)); } catch {}
-  }
-  return out;
-}
 const isNote = (line) => line.includes('"kind":"note"');
 const answered = (ids) => {
-  const notes = notesByTarget(scanEvents((l) => isNote(l) || (l.includes('"kind":"recovery"') && ids.some((id) => l.includes(id)))));
+  const notes = notesByTarget(readEvents({ keep: (l) => isNote(l) || (l.includes('"kind":"recovery"') && ids.some((id) => l.includes(id))) }));
   return ids.some((id) => notes.has(id));
 };
 
@@ -135,7 +126,7 @@ function failure(input) {
   const text = errorText(input);
   const started = SHELLS.has(tool) ? startedAt(input) : null;
   const ranMs = started ? Date.now() - started : undefined;
-  const base = { session_id: input.session_id, cwd: input.cwd, tool, input: input.tool_input, command, ranMs };
+  const base = { session_id: input.session_id, agent_id: input.agent_id, cwd: input.cwd, tool, input: input.tool_input, command, ranMs };
   // The person pressed stop: a long-running shell call that gets stopped is usually a stall. It still
   // goes through recall, so an issue with when.kind "interrupt" hands back its fix.
   const interrupt = Boolean(input.is_interrupt);
@@ -220,7 +211,7 @@ async function post(input) {
       const id = resp.match(BG_ID)?.[1];
       if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
     }
-    const sf = stateFile('sessions', `${safe(input.session_id)}.json`);
+    const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
       const head = (c) => commandHead(tool, c).split(' ')[0];
@@ -229,8 +220,7 @@ async function post(input) {
       if (head(now) === head(m.command) && now !== m.command) {
         append({ kind: 'recovery', session_id: input.session_id, cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
-        // Asking at the failure, before the fix is known, got a note on under a third of failures; now is
-        // when the fix is in hand. A known issue's prompt already asked for a note only if its fix failed.
+        // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.
         if (!m.known && !answered([m.event])) {
           context.push(
             `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${CLI} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
@@ -264,24 +254,24 @@ async function post(input) {
   if (context.length) out({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context.join('\n') } });
 }
 
-// At the end of a turn, failures this session left without a note are listed once, so they don't
-// slip by. Each check covers only events since the last one, and a continuation that a Stop hook
-// forced (stop_hook_active) is never blocked, so this can't loop.
+// Each check covers only events since the last one, and a continuation that a Stop hook forced
+// (stop_hook_active) is never blocked, so this can't loop. SubagentStop checks the subagent's own calls.
 const STOP_KINDS = new Set(['failure', 'timeout']);
 const STOP_LIST = 8;
 function stop(input) {
   if (!isRealTraffic(input) || config().noteCheck === false || input.stop_hook_active) return;
-  const f = stateFile('stop', `${safe(input.session_id)}.json`);
+  const f = stateFile('stop', `${who(input)}.json`);
   const s = readJson(f) || {};
   const now = new Date().toISOString();
   const since = s.checkedAt || new Date(Date.now() - DAY).toISOString();
   const sid = `"session_id":${JSON.stringify(input.session_id)}`;
-  const evs = scanEvents((l) => isNote(l) || l.includes(sid));
+  const evs = readEvents({ keep: (l) => isNote(l) || l.includes(sid) });
+  const agent = input.agent_id || null;
   const notes = notesByTarget(evs);
   const shown = new Set(s.shown || []);
   let issues;
   const known = (e) => findMatches(e, (issues ??= listIssues({ archived: true }))).length > 0;
-  const open = evs.filter((e) => e.session_id === input.session_id && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
+  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
   writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
   if (!open.length) return;
   const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 100)}\`\n  ${CLI} note ${e.id} "<the fix>"`);
@@ -289,7 +279,7 @@ function stop(input) {
   out({
     decision: 'block',
     reason:
-      `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this session ${open.length === 1 ? 'has' : 'have'} no note yet. Answer each in one line before you finish: the fix, or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected).\n` +
+      `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet. Answer each in one line before you finish: the fix, or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected).\n` +
       `${lines.join('\n')}\nantibody asks once: it won't stop you again for these.`,
   });
 }
@@ -338,7 +328,7 @@ try {
   else if (event === 'PreToolUse') await pre(input);
   else if (event === 'PostToolUseFailure') failure(input);
   else if (event === 'PostToolUse') await post(input);
-  else if (event === 'Stop') stop(input);
+  else if (event === 'Stop' || event === 'SubagentStop') stop(input);
 } catch {
   // never let antibody break a session
 }
