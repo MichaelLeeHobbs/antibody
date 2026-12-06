@@ -29,7 +29,15 @@ A hang isn't a failure: the call never errors. Either the person presses stop or
 
 ## A stale task list
 
-A long run can do the work and still look stuck: the person checks the task list (TodoWrite, the Task tools, or the desktop app's `update_plan`), and the list can sit on step one for hours while commits and PRs land. antibody records when a session last touched its list. When a commit, push, PR create/merge or Jira transition lands and the list is older than `stalePlanMs` (15 minutes), the model is reminded to update it, at most once per `stalePlanMs`, and a `stale-plan` event is logged. A session that never keeps a list hears nothing. How long a turn runs is not checked: a long turn is often what the person asked for.
+A long run can do the work and still look stuck: the person checks the task list (TodoWrite, the Task tools, or the desktop app's `update_plan`), and the list can sit on step one for hours while commits and PRs land. antibody records when a session last touched its list. When a commit, push, PR create/merge or Jira transition lands and the list is older than `stalePlanMs` (15 minutes), the model is reminded to update it, and a `stale-plan` event is logged. A session that never keeps a list hears nothing. How long a turn runs is not checked: a long turn is often what the person asked for.
+
+Two limits keep the reminder to where it works. A subagent shares its parent's session id but can't update the list the person watches, so it is never reminded and its own list never resets the session's clock (up to 2026-12-06, 43% of reminders went to subagents and none led to an update). And each reminder the list doesn't answer doubles the wait for the next: 15 minutes, then 30, then 60. A session whose list is still right is told so a few times, not 48. When the list changes after a reminder, a `plan-update` event records how soon.
+
+## Measuring antibody itself
+
+Everything antibody does to a session costs it something: a message is tokens, and a refusal, a Stop block or a note sent on its own is a turn. `antibody friction` adds that up per 100 sessions, next to the checks that what antibody prevents is still prevented, so a change that makes it quieter can be told from one that makes it worse.
+
+The numbers come from the event log, not from transcripts, whose wording changes whenever a message does. So the hooks log their own side: a `session` event at each session start (the count of sessions, including the ones where nothing went wrong), and a `said` event for each message to the model, with which message it was, its length and the agent it went to. These, with `plan-update`, are bookkeeping: `report` leaves them out. In an issue's rate before and after its fix, only failures, timeouts, stalls and interrupts count: a block or a warn is the rule working.
 
 ## Notes
 

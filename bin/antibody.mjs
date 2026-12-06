@@ -5,9 +5,10 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
-import { NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
+import { BOOKKEEPING, NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
+import { friction } from '../lib/friction.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
-import { compile, evaluate, loadRules, makeContext, testRule, STATES } from '../lib/rules.mjs';
+import { compile, loadRules, testRule, verdictOf, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
@@ -92,6 +93,9 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   snapshot                              copy local rules and guards aside, for replay --before
   replay [--before <snapshot>] [--days N]  re-run logged commands through the rules
   report [--days N]                     the healer's numbers for the last N days (default 7)
+  friction [--days N]                   what antibody itself cost sessions in the last N days (default
+                                        7): messages, refusals, forced turns and notes per 100
+                                        sessions, and checks that its wins still hold
   archive                               move fixed, quiet issues to issues/archive
   rotate [--keep-days N]                move events older than N days (default 90) to a dated file
   export <rule id...>                   print rules as a shareable pack, without local details
@@ -143,13 +147,6 @@ const hasImport = (text) => text.split('\n').some((l) => l.trim() === importLine
 
 // Entries an older init printed that name one plugin version's path; they stop matching after an update.
 const pinned = (e) => /^Bash\(node ".*[\\/]antibody[\\/][^\\/]+[\\/]bin[\\/]antibody\.mjs" \*\)$/.test(e);
-
-const verdict = (res) => (res.decision ? `${res.decision}:${res.reason.match(/^\[([^\]]+)\]/)?.[1]}` : res.command ? `rewrite:${res.hits.find((h) => h.action === 'rewrite')?.rule.id}` : 'allow');
-
-function verdictOf(e, rules) {
-  const ctx = makeContext({ tool: e.tool, input: { command: e.command }, cwd: e.cwd || '' });
-  return verdict(evaluate(ctx, rules));
-}
 
 async function main() {
   switch (cmd) {
@@ -681,6 +678,12 @@ async function main() {
       return;
     }
 
+    case 'friction': {
+      const n = Number(opt('--days', '7'));
+      say(friction(n, await loadRules()));
+      return;
+    }
+
     case 'archive': {
       const events = readEvents({ since: days(90) });
       let moved = 0;
@@ -828,8 +831,10 @@ function bugDraft(eventId, issueId, outFile) {
 
 function report(n, { rules, errors }) {
   const since = days(n);
-  const events = readEvents({ since });
-  const all90 = readEvents({ since: days(90) });
+  // antibody's own bookkeeping (session starts, what it said) is `friction`'s to count, not the review's.
+  const work = (e) => !BOOKKEEPING.has(e.kind);
+  const events = readEvents({ since }).filter(work);
+  const all90 = readEvents({ since: days(90) }).filter(work);
   const issues = listIssues();
   const out = [];
   const p = (s = '') => out.push(s);

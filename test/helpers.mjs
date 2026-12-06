@@ -1,6 +1,6 @@
 // Test helpers: every test gets its own throwaway data folder, so nothing touches a real install.
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,6 +24,15 @@ export function cli(env, ...args) {
   const opts = typeof args[args.length - 1] === 'object' ? args.pop() : {};
   const r = spawnSync(process.execPath, [CLI, ...args], { env, encoding: 'utf8', cwd: opts.cwd });
   return { code: r.status, out: r.stdout, err: r.stderr };
+}
+
+// The event log. antibody's own bookkeeping (session starts, what it said, list updates after a
+// reminder) is left out unless a test asks for all of it.
+const BOOKKEEPING = ['session', 'said', 'plan-update'];
+export function events(env, { all = false } = {}) {
+  const f = join(env.ANTIBODY_HOME, 'events.jsonl');
+  const list = existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
+  return all ? list : list.filter((e) => !BOOKKEEPING.includes(e.kind));
 }
 
 let n = 0;

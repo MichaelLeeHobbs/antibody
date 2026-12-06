@@ -2,6 +2,17 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
+## Unreleased
+
+- **antibody measures what it costs you** ([#30](https://github.com/MichaelLeeHobbs/antibody/issues/30)). A review of 40 days of use found that the friction left comes from antibody asking too much, and most of it could only be counted by reading session transcripts. Now:
+  - **`antibody friction [--days N]` prints the cost and the checks.** Per 100 sessions: task-list reminders sent to subagents, `test` and `intended` notes, refusals that today's rules would pass or that a note disputed, characters said to the model, forced extra turns (refusals, Stop blocks, notes) and rewrite messages. Then what must not get worse: logged stdin-hang refusals still refused, known fixes still handed back, failures per 100 sessions before and after each fix, notes on recovered failures, and reminders followed by a list update. It reads the event log and changes nothing.
+  - **The log records what antibody says.** Each message to the model is a `said` event (which message, how many characters, to which agent), each session start is a `session` event, and rule hits, slow calls, recoveries and stalls now carry the subagent's id as failures already did. The review's report leaves these bookkeeping events out, so its numbers compare with earlier reviews. Numbers that need them start from this release; `friction` says which those are.
+- **Task-list reminders go only to the session that owns the list** ([#30](https://github.com/MichaelLeeHobbs/antibody/issues/30)). A subagent shares its parent's session id, so its commits were judged against the parent's list: 43% of reminders went to subagents, which can't update that list, and none led to an update. Now:
+  - **A subagent is never reminded,** and its own task list no longer resets the session's clock.
+  - **Each reminder the list doesn't answer doubles the wait for the next** (15, 30, 60 minutes and so on). One long session had been reminded 48 times. Updating the list starts over.
+
+By hand: nothing.
+
 ## 0.10.0 (2026-12-03)
 
 - **The scheduled review can write its own files** ([#25](https://github.com/MichaelLeeHobbs/antibody/issues/25)). `antibody schedule` told you to run `claude -p "/antibody:review" --permission-mode acceptEdits`. Claude Code protects everything under `.claude`, and in `acceptEdits` mode an unattended run has every write there refused; allow rules can't approve them. Now:

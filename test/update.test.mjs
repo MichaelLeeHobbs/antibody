@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
-import { CLI, HOOK, ROOT, call, cli, hook, tempHome } from './helpers.mjs';
+import { CLI, HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { compareVersions } from '../lib/update.mjs';
 
 const VERSION = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
@@ -85,7 +85,10 @@ test('a failed check is reported and not retried until tomorrow', () => {
 
 test('session start names a newer release in three sessions a day, and stays quiet when off or current', () => {
   const h = tempHome();
-  writeState(h, { checkedAt: new Date().toISOString(), latest: '99.0.0' });
+  // Caught up on what's new, so only the update notice can speak: session starts are logged, so the
+  // log exists from the first one and a state file with no seenVersion would read as an old install.
+  const seen = { seenVersion: VERSION };
+  writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: '99.0.0' });
   const first = start(h.env);
   assert.match(first.systemMessage, new RegExp(`antibody 99\\.0\\.0 is out \\(you have ${VERSION.replace(/\./g, '\\.')}\\)`));
   assert.equal(first.hookSpecificOutput.hookEventName, 'SessionStart');
@@ -93,13 +96,13 @@ test('session start names a newer release in three sessions a day, and stays qui
   assert.match(first.systemMessage, /then start a new Claude session:\n  claude plugin marketplace update antibody\n  claude plugin update antibody@antibody\n/, 'the commands one per line, and the restart');
   assert.ok(start(h.env) && start(h.env), 'second and third sessions');
   assert.equal(start(h.env), null, 'told three times today');
-  writeState(h, { checkedAt: new Date().toISOString(), latest: '99.0.1', toldVersion: '99.0.0', toldAt: new Date().toISOString(), toldCount: 3 });
+  writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: '99.0.1', toldVersion: '99.0.0', toldAt: new Date().toISOString(), toldCount: 3 });
   assert.match(start(h.env).systemMessage, /99\.0\.1 is out/, 'a newer version starts the count again');
-  writeState(h, { checkedAt: new Date().toISOString(), latest: '99.0.0', toldVersion: '99.0.0', toldAt: new Date(Date.now() - 2 * 864e5).toISOString(), toldCount: 3 });
+  writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: '99.0.0', toldVersion: '99.0.0', toldAt: new Date(Date.now() - 2 * 864e5).toISOString(), toldCount: 3 });
   assert.ok(start(h.env), 'a new day starts the count again');
-  writeState(h, { checkedAt: new Date().toISOString(), latest: VERSION });
+  writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: VERSION });
   assert.equal(start(h.env), null, 'nothing newer');
-  writeState(h, { checkedAt: new Date().toISOString(), latest: '99.0.0' });
+  writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: '99.0.0' });
   assert.equal(start({ ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' }), null, 'switched off by env');
   writeFileSync(join(h.env.ANTIBODY_HOME, 'config.json'), JSON.stringify({ updateCheck: false }));
   assert.equal(start(h.env), null, 'switched off in config');
@@ -137,7 +140,7 @@ test('bug drafts a report without home paths, and submit needs a title and a per
   const h = tempHome();
   cli(h.env, 'init');
   hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: `cat ${homedir()}/secret-project/x.txt` }), error: 'Exit code 1\nno such file' });
-  const id = JSON.parse(readFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), 'utf8').trim().split('\n').at(-1)).id;
+  const id = events(h.env).at(-1).id;
   const out = join(h.dir, 'bug.md');
   const r = cli(h.env, 'bug', '--event', id, '--out', out);
   assert.equal(r.code, 0, r.err);
