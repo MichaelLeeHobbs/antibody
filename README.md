@@ -20,7 +20,7 @@ antibody is a Claude Code plugin that gives Claude an immune system for its own 
 |---|---|
 | **Capture** 🔬 | Hooks log every failed tool call, interrupted call, killed background task and slow call to an event log. Sessions keep no log of their own. Their one duty is to answer each failure with a one-line note: the fix, or `--type test` (a test, lint or typecheck run doing its job) or `--type intended`. antibody asks when the call that worked runs, and once more at the end of the turn for any failure still unanswered. When a session commits, pushes, opens a PR or moves a card while its task list has sat unchanged for 15 minutes, it is reminded to update the list, so the progress you check isn't stuck on step one. Subagents aren't reminded (the list isn't theirs), and a reminder that changes nothing doubles the wait for the next. |
 | **Recall** 🧠 | When a call fails and the failure matches a known issue, antibody hands the fix straight back to the model in the same turn. That works in subagents too. |
-| **Prevent** 🛡️ | Before a shell command runs, rules can **rewrite** it (a certain, mechanical fix), **deny** it (naming the right form), **ask** the person (in auto mode antibody steps aside and leaves the call to Claude Code's own permission checks; in modes that never check, the ask is refused), or **warn**. |
+| **Prevent** 🛡️ | Before a shell command runs, rules can **rewrite** it (a certain, mechanical fix), **deny** it (naming the right form), **ask** the person (in auto mode antibody steps aside and leaves the call to Claude Code's own permission checks; in modes that never check, the ask is refused), or **warn**. Rules can also deny, ask or warn on a file write, a Grep, a Glob, an Agent call or an MCP tool call, by its input (see "Your own rules"). |
 | **Learn** 📚 | A review command turns recent events, the "what worked next" pairs and session notes into issues and new rules. |
 | **Tolerate** 🧘 | New rules start in **shadow** mode: they log what they would have done, and act only once real traffic shows they're right. Rules that misfire get demoted, because an immune system that attacks the host is called an autoimmune disease. |
 
@@ -122,10 +122,40 @@ Data rules live in `rules/*.json` in the data folder. The review adds them, and 
 }
 ```
 
+- **`tools`** (default `["Bash"]`): the tools the rule runs on. The pre-call hook covers Bash, PowerShell, Write, Edit, MultiEdit, NotebookEdit, Grep, Glob, Agent, Task and every MCP tool. Read is left out: it is the most used tool, and no rule can prevent a wrong path. An entry may hold `*` as a glob over the tool name, because an MCP tool's name carries a server id that differs per install: `"mcp__*__start_session"`. `"*"` alone is every covered tool.
 - **`match`** keys (all must hold on one stage of the command): `name`, `command` (regex on the stage with quoted text masked), `raw`, `notRaw`, `hasFlag`, `anyFlag`, `lacksFlag`, `repeatedFlag`, `flagValue`, `next` (the next stage in the pipe), `redirect`, `stage: "first"`, `noInput`, and two that hold more `match` objects for the same stage: `any` (one of them must hold) and `not` (none may hold). With those, a guard's `a && (b || c) && !d` is one rule. Whole-command keys: `whole`, `notWhole`. For Write/Edit rules: `filePath`.
-- **Actions:** `deny`, `ask`, `warn`, `rewrite`. An `ask` reaches a person only in the `default`, `acceptEdits` and `plan` permission modes. In `auto` mode Claude Code settles an ask without showing it, and `bypassPermissions` and `dontAsk` never prompt, so in those (and any mode antibody doesn't know) the hook turns `ask` into `deny` and tells the session to hand the person the exact change.
+- **`match.input` and `match.notInput`** match a call of any tool by its input. `input` holds a regex per field, and every listed field must match; `notInput` has the same shape, and none of its fields may match. A string is matched as it is, any other value as JSON, and a missing field as an empty string; the regexes are case-sensitive. `input` is checked before the shell keys and combines with them on Bash and PowerShell. A rule on any other tool with an empty `match` fires on every call of its tools.
+- **Actions:** `deny`, `ask`, `warn`, `rewrite`. An `ask` reaches a person only in the `default`, `acceptEdits` and `plan` permission modes. In `auto` mode Claude Code settles an ask without showing it, and `bypassPermissions` and `dontAsk` never prompt, so in those (and any mode antibody doesn't know) the hook turns `ask` into `deny` and tells the session to hand the person the exact change. `rewrite` changes a shell command, so it works only on Bash and PowerShell: on any other tool a rule can deny, ask or warn.
 - **Rewrite operations:** `renameFlag`, `dropFlag`, `insertAfterName`, `replace` (a regex on the stage, with `$1` groups).
-- **Scope:** `scope.os` and `scope.cwd`, for example `{ "cwd": "/web-app(/|$)" }` makes a rule project-only.
+- **Scope:** `scope.os`, `scope.cwd` and `scope.agent`. `{ "cwd": "/web-app(/|$)" }` makes a rule project-only. `agent` is `"main"` (the main session's calls), `"subagent"` (any subagent's) or a regex on the agent type, such as `"^Explore$"`.
+- **Cases:** every rule needs at least one `fire` and one `pass` case. A bare string is a shell command. An object can name the `command` (with `to`, the rewrite it must become), a `file_path`, any tool's `input`, the `tool` when it isn't the rule's first, and the agent: `agent_type` (a subagent of that type) or `agent_id`. Without an agent, the case is the main session's call. A case on a tool or from an agent the rule doesn't cover passes, which is how a rule with an empty `match` gets its `pass` case.
+
+A rule on another tool's input, for subagents only:
+
+```json
+{
+  "id": "grep.whole-node-modules",
+  "tools": ["Grep"],
+  "scope": { "agent": "subagent" },
+  "match": { "input": { "path": "(^|/)node_modules/?$" }, "notInput": { "glob": "." } },
+  "action": "deny",
+  "message": "A search of all of node_modules runs for minutes. Name the package folder (node_modules/<package>) or pass a glob.",
+  "cases": {
+    "fire": [{ "agent_type": "Explore", "input": { "pattern": "createServer", "path": "web/node_modules" } }],
+    "pass": [
+      { "agent_type": "Explore", "input": { "pattern": "createServer", "path": "web/node_modules/vite" } },
+      { "agent_type": "Explore", "input": { "pattern": "createServer", "path": "web/node_modules", "glob": "*.d.ts" } },
+      { "input": { "pattern": "createServer", "path": "web/node_modules" } }
+    ]
+  }
+}
+```
+
+`antibody rule add <file.json>` adds a rule in shadow after running its cases. It refuses an unknown `match` key, `scope` key or action, and a `rewrite` on a tool that isn't a shell, and names what it refused: a misspelt key would otherwise be ignored and the rule would fire far too often.
+
+A hit on a tool other than Bash or PowerShell logs the file path, if the call has one, and only the input fields the rule's `match` names, redacted and trimmed like everything else in the log. An Agent prompt or an MCP payload never reaches the log whole. `replay` and `friction` judge such a hit again from those fields and the agent it came from.
+
+Covering more tools costs little: the hook keeps a list of the tools that some rule names (`state/tools.json`, rebuilt whenever a rule file, a guard, `config.json` or the plugin changes), and a call to any other tool leaves before the rules are loaded.
 
 A rule that needs real logic is a local guard: an `.mjs` file in `guards/` that exports `{ id, check(ctx) }`. The review patches guards itself when it must (see "The review"), but most guard checks are flag and regex checks, and those port to data rules that are easier to test and tune: `antibody guard port <guard id> <rules.json>` checks the candidate rules against their own cases, against each other, and against the guard on every command logged in the last 90 days. A verdict that differs from the guard's is allowed only where a case asks for it (that's how a port also fixes a guard's false positive). With `--apply` it adds the rules in the state the guard had and retires the guard; its file stays, and `antibody rule promote <guard id>` brings it back.
 
@@ -170,7 +200,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `rules`, `rule add|promote|demote|retire`, `test`;
 - `guard port`: move a local guard's checks into data rules (see "Your own rules");
 - `apply [<date> <n>]`: apply one of the review's proposals (see "The review");
-- `snapshot` and `replay --before`: re-run logged commands through old and new rules and list changed verdicts;
+- `snapshot` and `replay --before`: re-run logged calls through old and new rules and list changed verdicts;
 - `report`;
 - `friction [--days N]`: what antibody itself cost your sessions (messages, refusals, forced turns and notes per 100 sessions), checks that what it prevents is still prevented, and what `learned.md` loads and where the issues it names still fail;
 - `archive`, `rotate`;
@@ -225,6 +255,7 @@ On a clean branch cut from an up-to-date main, run `npm run release -- 0.4.0`. I
 ## Known gaps (no vaccine is 100% effective)
 
 - `warn` relies on PreToolUse `additionalContext` reaching the model without a permission decision. The hook docs don't confirm this, so check it in your version.
+- Rules on Grep, Glob, Agent, Task and MCP tools rely on Claude Code running a plugin's pre-call hook for every tool its matcher names, inside subagents too. That has been tested against the hook, not yet in a real session.
 - Background-task ids are read from the Bash tool's response text, and the stop tool names checked are `TaskStop`, `KillShell` and `KillBash`. If your version words these differently, a stall is still logged, but without the command that hung.
 - Whether a person will see an `ask` is read from the hook input's `permission_mode`. In `auto` an ask makes no decision and reaches the model as a warning; in `bypassPermissions`, `dontAsk` or a mode antibody doesn't know, it becomes a deny. A Claude Code version that doesn't send the mode gets the plain `ask`.
 - `doctor` checks the plugin's files against the release manifest that ships next to them, which catches a partial or local change but not someone who rewrites both. `doctor --online` closes that by comparing the manifest with the one published at the release tag on GitHub. A copy installed from a commit made after the release (Claude Code installs from main, not from the tag) shows its changed files as a note, not a failure.

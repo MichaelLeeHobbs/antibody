@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { call, cli, events, hook, tempHome } from './helpers.mjs';
+import { ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 
 test('PreToolUse: deny, ask, rewrite and allow', () => {
   const h = tempHome();
@@ -239,5 +239,232 @@ test('rotate moves old events out and keeps the recent ones', () => {
   assert.match(cli(h.env, 'rotate').out, /moved 1 events/);
   assert.deepEqual(events(h.env).map((e) => e.id), ['new']);
   assert.deepEqual(readdirSync(h.env.ANTIBODY_HOME).filter((x) => /rotating/.test(x)), []);
+  h.done();
+});
+
+const pre = (h, tool, input, extra) => hook(h.env, { hook_event_name: 'PreToolUse', ...call(tool, input, extra) });
+const rawLog = (h) => readFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), 'utf8');
+// Add local rules the way a person or the review does: `rule add` (shadow), then `rule promote`.
+function addRule(h, rule, { promote = true } = {}) {
+  const f = join(h.dir, `${rule.id}.json`);
+  writeFileSync(f, JSON.stringify(rule));
+  const add = cli(h.env, 'rule', 'add', f);
+  assert.equal(add.code, 0, add.err);
+  if (promote) assert.match(cli(h.env, 'rule', 'promote', rule.id).out, /shadow -> enforce/);
+}
+const SUB = { agent_id: 'a1', agent_type: 'Explore' };
+
+test('the pre-call matcher covers Grep, Glob, Agent, Task and MCP tools, and leaves Read out', () => {
+  const { matcher } = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse[0];
+  assert.equal(matcher, '^(Bash|PowerShell|Write|Edit|MultiEdit|NotebookEdit|Grep|Glob|Agent|Task|mcp__.*)$');
+  const re = new RegExp(matcher);
+  for (const t of ['Bash', 'PowerShell', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Grep', 'Glob', 'Agent', 'Task', 'mcp__abc__start_session']) assert.ok(re.test(t), t);
+  for (const t of ['Read', 'TodoWrite', 'TaskCreate', 'BashOutput', 'WebFetch']) assert.ok(!re.test(t), t);
+});
+
+test('a rule on Grep\'s input denies that path in the main session and in a subagent, passes another, and logs only the field it names', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const rule = { id: 'grep.node-modules', tools: ['Grep'], match: { input: { path: '(^|/)node_modules(/|$)' } }, message: 'Search the one package you need, not all of node_modules.', cases: { fire: [{ input: { pattern: 'x', path: 'web/node_modules' } }], pass: [{ input: { pattern: 'x', path: 'web/src' } }] } };
+  addRule(h, rule, { promote: false });
+  const inside = { pattern: 'UNNAMED-FIELD', path: 'web/node_modules' };
+  assert.equal(pre(h, 'Grep', inside), null, 'in shadow the rule only reports');
+  cli(h.env, 'rule', 'promote', rule.id);
+
+  for (const who of [undefined, SUB]) {
+    const out = pre(h, 'Grep', inside, who);
+    assert.equal(out.permissionDecision, 'deny', who ? 'in a subagent' : 'in the main session');
+    assert.match(out.permissionDecisionReason, /^antibody \[grep\.node-modules\] Search the one package/);
+    assert.equal(out.updatedInput, undefined);
+    assert.equal(pre(h, 'Grep', { pattern: 'UNNAMED-FIELD', path: 'web/src' }, who), null, 'another path passes');
+    assert.equal(pre(h, 'Glob', { pattern: '*', path: 'web/node_modules' }, who), null, 'another tool passes');
+  }
+  assert.deepEqual(events(h.env).map((e) => [e.kind, e.tool, e.rule, e.agent_id, e.agent_type, e.input, e.command, e.file]), [
+    ['shadow', 'Grep', 'grep.node-modules', undefined, undefined, { path: 'web/node_modules' }, null, undefined],
+    ['block', 'Grep', 'grep.node-modules', undefined, undefined, { path: 'web/node_modules' }, null, undefined],
+    ['block', 'Grep', 'grep.node-modules', 'a1', 'Explore', { path: 'web/node_modules' }, null, undefined],
+  ]);
+  assert.doesNotMatch(rawLog(h), /UNNAMED-FIELD/);
+  h.done();
+});
+
+test('a hit on an Agent or MCP call keeps the prompt and the payload out of the log', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const MARK = 'MARKER-7f3a-IN-THE-PROMPT';
+  const agent = (subagent_type, description = 'Find the config loader') => ({ subagent_type, description, prompt: `Look for it. ${MARK}` });
+  addRule(h, { id: 'agent.explore', tools: ['Agent', 'Task'], action: 'warn', match: { input: { subagent_type: '^Explore$' }, notInput: { description: '^quick\\b' } }, message: 'Explore reads excerpts only.', cases: { fire: [{ input: agent('Explore') }, { tool: 'Task', input: agent('Explore') }], pass: [{ input: agent('Plan') }, { input: agent('Explore', 'quick look') }] } });
+  // A tool-only trigger names no field, and a local guard is code that names none either.
+  addRule(h, { id: 'mcp.start', tools: ['mcp__*__start_session'], action: 'ask', match: {}, message: 'Starting a session.', cases: { fire: [{ tool: 'mcp__abc__start_session' }], pass: [{ tool: 'mcp__abc__list_sessions' }] } });
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'guards'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'guards', 'plan.mjs'), "export default { id: 'local.no-plan', tools: ['Agent'], check: (ctx) => (ctx.input.subagent_type === 'Plan' ? 'no Plan agents here' : null) };\n");
+
+  const warn = pre(h, 'Agent', agent('Explore'));
+  assert.equal(warn.permissionDecision, undefined);
+  assert.match(warn.additionalContext, /\[agent\.explore\] Explore reads excerpts only\./);
+  assert.equal(pre(h, 'Agent', agent('Explore', 'quick look')), null);
+  assert.equal(pre(h, 'Agent', agent('general-purpose')), null);
+  assert.equal(pre(h, 'Task', agent('Explore'), SUB).additionalContext.includes('agent.explore'), true);
+  assert.equal(pre(h, 'mcp__abc__start_session', { title: 't', prompt: MARK }).permissionDecision, 'ask');
+  assert.equal(pre(h, 'mcp__abc__list_sessions', { filter: MARK }), null);
+  assert.equal(pre(h, 'Agent', agent('Plan')).permissionDecision, 'deny');
+
+  const long = 'x'.repeat(2500);
+  pre(h, 'Agent', { subagent_type: 'Explore', description: `${long} token=abcdef1234567890`, prompt: MARK });
+  const ev = events(h.env);
+  assert.deepEqual(ev.slice(0, 4).map((e) => [e.kind, e.tool, e.rule, e.agent_type, e.input]), [
+    ['warn', 'Agent', 'agent.explore', undefined, { subagent_type: 'Explore', description: 'Find the config loader' }],
+    ['warn', 'Task', 'agent.explore', 'Explore', { subagent_type: 'Explore', description: 'Find the config loader' }],
+    ['ask', 'mcp__abc__start_session', 'mcp.start', undefined, undefined],
+    ['block', 'Agent', 'local.no-plan', undefined, undefined],
+  ]);
+  assert.ok(ev[4].input.description.length < 2100 && /chars\]$/.test(ev[4].input.description), 'a named field is trimmed like any logged text');
+  assert.doesNotMatch(rawLog(h), new RegExp(MARK));
+  assert.doesNotMatch(rawLog(h), /abcdef1234567890/);
+  h.done();
+});
+
+// The index is trusted only once every rule file in the data folder has been still for a moment, so
+// tests that want it used make those files old.
+function settle(h) {
+  const old = new Date(Date.now() - 10000);
+  const home = h.env.ANTIBODY_HOME;
+  for (const f of [join(home, 'config.json'), ...['rules', 'guards'].flatMap((d) => (existsSync(join(home, d)) ? readdirSync(join(home, d)).map((x) => join(home, d, x)) : []))]) utimesSync(f, old, old);
+}
+// A local guard whose file counts each time the rules are loaded.
+function countLoads(h) {
+  const file = join(h.dir, 'loads.txt');
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'guards'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'guards', 'count.mjs'), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(file)}, 'x');\nexport default { id: 'local.count', check: () => null };\n`);
+  const n = () => (existsSync(file) ? readFileSync(file, 'utf8').length : 0);
+  return (fn) => { const before = n(); fn(); return n() - before; };
+}
+const globRule = { id: 'glob.everything', tools: ['Glob'], match: { input: { pattern: '^\\*\\*/\\*$' } }, message: 'Name a folder or an extension.', cases: { fire: [{ input: { pattern: '**/*' } }], pass: [{ input: { pattern: 'src/**/*.mjs' } }] } };
+
+test('a call to a tool no rule names leaves before the rules load; shell and file-write calls always load them', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const loads = countLoads(h);
+  settle(h);
+  const glob = (who) => pre(h, 'Glob', { pattern: '**/*' }, who);
+  assert.equal(loads(() => assert.equal(glob(), null)), 1, 'the first call loads the rules and writes the index');
+  assert.ok(existsSync(join(h.env.ANTIBODY_HOME, 'state', 'tools.json')));
+  assert.equal(loads(() => assert.equal(glob(), null)), 0);
+  assert.equal(loads(() => assert.equal(glob(SUB), null)), 0);
+  assert.equal(loads(() => pre(h, 'mcp__abc__list_sessions', {})), 0);
+  assert.equal(loads(() => pre(h, 'Bash', { command: 'ls -la' })), 1);
+  assert.equal(loads(() => pre(h, 'Write', { file_path: '/repo/a.txt', content: 'x' })), 1);
+  assert.equal(loads(() => assert.equal(pre(h, 'Bash', { command: 'grep -n TODO' }).permissionDecision, 'deny')), 1);
+  assert.deepEqual(events(h.env).map((e) => e.kind), ['block'], 'the calls that left early logged nothing');
+  h.done();
+});
+
+test('a rule added, retired or edited in place changes what the next call does', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const loads = countLoads(h);
+  settle(h);
+  const glob = () => pre(h, 'Glob', { pattern: '**/*' });
+  glob();
+  assert.equal(loads(glob), 0, 'no rule names Glob yet');
+
+  // A shadow rule still runs, so its tools are covered.
+  addRule(h, globRule, { promote: false });
+  settle(h);
+  assert.equal(loads(() => assert.equal(glob(), null)), 1);
+  assert.equal(loads(glob), 1);
+  assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule]), [['shadow', 'glob.everything'], ['shadow', 'glob.everything']]);
+
+  // A retired rule does not.
+  cli(h.env, 'rule', 'retire', 'glob.everything');
+  settle(h);
+  assert.equal(loads(glob), 1, 'the rule file changed, so the index is built again');
+  assert.equal(loads(glob), 0);
+
+  // The file is edited in place to the same size: the folder's own time does not change, the file's does.
+  const f = join(h.env.ANTIBODY_HOME, 'rules', 'glob.everything.json');
+  const text = readFileSync(f, 'utf8');
+  assert.match(text, /"retired"/);
+  writeFileSync(f, text.replace('"retired"', '"enforce"'));
+  assert.equal(statSync(f).size, Buffer.byteLength(text));
+  assert.equal(glob().permissionDecision, 'deny');
+  assert.equal(pre(h, 'Glob', { pattern: 'src/**/*.mjs' }), null);
+
+  // config.json holds the state of shipped rules and guards, and the packs.
+  writeFileSync(f, text);
+  settle(h);
+  glob();
+  assert.equal(loads(glob), 0);
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'guards', 'glob.mjs'), "export default { id: 'local.no-glob', tools: ['Glob'], check: () => 'no' };\n");
+  assert.equal(glob().permissionDecision, 'deny', 'a new guard file');
+  cli(h.env, 'rule', 'retire', 'local.no-glob');
+  settle(h);
+  assert.equal(glob(), null);
+  assert.equal(loads(glob), 0, 'retired in config.json');
+  cli(h.env, 'rule', 'promote', 'local.no-glob');
+  assert.equal(glob().permissionDecision, 'deny');
+  h.done();
+});
+
+test('while a rule file is fresh the index is not trusted, since a second edit could leave no trace', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const loads = countLoads(h);
+  settle(h);
+  const list = () => pre(h, 'mcp__abc__list_sessions', {});
+  list();
+  assert.equal(loads(list), 0);
+  const now = new Date();
+  utimesSync(join(h.env.ANTIBODY_HOME, 'config.json'), now, now);
+  assert.equal(loads(list), 1, 'the file changed');
+  assert.equal(loads(list), 1, 'and changed too recently for the index built just after it');
+  settle(h);
+  assert.equal(loads(list), 1);
+  assert.equal(loads(list), 0);
+  h.done();
+});
+
+test('an index that cannot be read, written or matched to the rules never skips a rule', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  addRule(h, globRule);
+  settle(h);
+  const glob = () => pre(h, 'Glob', { pattern: '**/*' });
+  const f = join(h.env.ANTIBODY_HOME, 'state', 'tools.json');
+  assert.equal(glob().permissionDecision, 'deny');
+  const good = JSON.parse(readFileSync(f, 'utf8'));
+  assert.ok(good.tools.some((src) => new RegExp(src).test('Glob')));
+  for (const [what, text] of [['not JSON', '{"tools":['], ['an empty file', ''], ['no tools list', JSON.stringify({ ...good, tools: 'none' })], ['a pattern that is no regex', JSON.stringify({ ...good, tools: ['('] })], ['another set of rule files', JSON.stringify({ ...good, stamp: 'x', tools: [] })]]) {
+    writeFileSync(f, text);
+    assert.equal(glob().permissionDecision, 'deny', what);
+    assert.deepEqual({ ...JSON.parse(readFileSync(f, 'utf8')), built: 0 }, { ...good, built: 0 }, `${what}: the index is written again`);
+  }
+  // The index can't be written at all.
+  rmSync(f);
+  mkdirSync(f);
+  assert.equal(glob().permissionDecision, 'deny');
+  assert.equal(pre(h, 'Glob', { pattern: 'src/*.mjs' }), null);
+  rmSync(f, { recursive: true });
+
+  // An index that names no tool, forged to match the rule files, still can't switch off the rules
+  // on shell and file-write tools, which guard antibody's own files.
+  writeFileSync(f, JSON.stringify({ ...good, tools: [] }));
+  assert.equal(glob(), null, 'the forged index is believed for Glob');
+  assert.equal(pre(h, 'Write', { file_path: join(ROOT, 'hooks', 'hook.mjs'), content: '' }).permissionDecision, 'deny');
+  assert.equal(pre(h, 'Bash', { command: 'grep -n TODO' }).permissionDecision, 'deny');
+  h.done();
+});
+
+test('friction\'s T3 judges a refusal with the agent and the input fields the log kept', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  addRule(h, { id: 'grep.sub', tools: ['Grep'], scope: { agent: 'subagent' }, match: { input: { path: 'node_modules' } }, message: 'm', cases: { fire: [{ agent_type: 'Explore', input: { path: 'web/node_modules' } }], pass: [{ input: { path: 'web/node_modules' } }, { agent_type: 'Explore', input: { path: 'web/src' } }] } });
+  assert.equal(pre(h, 'Grep', { pattern: 'x', path: 'web/node_modules' }), null, 'the main session is out of scope');
+  assert.equal(pre(h, 'Grep', { pattern: 'x', path: 'web/node_modules' }, SUB).permissionDecision, 'deny');
+  const t3 = () => cli(h.env, 'friction').out.match(/T3 refusals that look wrong: .*/)[0];
+  assert.match(t3(), /: 0 of 1 \(0%\): 0 pass today's rules/);
+  // The count is live: with the rule retired the same refusal is one today's rules would pass.
+  cli(h.env, 'rule', 'retire', 'grep.sub');
+  assert.match(t3(), /: 1 of 1 \(100%\): 1 pass today's rules/);
   h.done();
 });

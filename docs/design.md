@@ -27,6 +27,24 @@ A hang isn't a failure: the call never errors. Either the person presses stop or
 - every shell call is timed (PreToolUse writes a marker, PostToolUse reads it), so slow calls show up even when they finish;
 - `core.stdin-hang` refuses the most common cause before it runs: a stdin reader (`grep`, `sort`, `jq`, `tr`, ...) with no file operand and nothing piped in.
 
+## Rules on any tool
+
+Rules began as checks on shell commands and file writes, and the pre-call hook ran only for those tools. In one install's log, 61% of the failures that matched an issue named in `learned.md` were on tools rules couldn't see, and 77% of all failures happened in subagents. So the hook also runs for Grep, Glob, Agent, Task and MCP tools, and a data rule can match any tool's input and say whose calls it is for:
+
+- **`match.input` and `match.notInput`** hold a regex per field of the call's input (a string as it is, any other value as JSON, a missing field as an empty string). They are checked before the shell keys. On a tool that isn't a shell, a rule with an empty `match` fires on every call of its tools.
+- **A `tools` entry may be a glob,** because an MCP tool's name carries a server id that differs per install (`mcp__*__start_session`).
+- **`scope.agent`** is `"main"`, `"subagent"` or a regex on the agent type, read from the hook input's `agent_id` and `agent_type`.
+- **Deny, ask and warn only.** No recorded failure needs another tool's input rewritten, so `rewrite` stays a shell action.
+- **Read stays out.** It is the most used tool, and no rule can prevent a wrong path.
+- **`rule add` refuses what it doesn't know:** a `match` key, a `scope` key or an action outside the lists in `lib/rules.mjs`, and a `rewrite` on a tool that isn't a shell. `compile()` ignores an unknown key, so a misspelt one left a rule matching every stage of every command.
+- **Cases cover the new ground.** A case can name a tool, an input and an agent, and a case on a tool or from an agent the rule doesn't cover passes. A rule with an empty `match` has no other way to a `pass` case.
+
+**Only the input fields a rule names are logged.** An Agent prompt or an MCP payload can hold anything, so a hit on a tool other than a shell logs the fields its rule's `input` and `notInput` name, redacted and trimmed, and nothing else of the input (a rule with an empty `match`, and a guard, name none). `replay` and `friction` judge a logged call again from what the log kept: the command, the file, those fields, and the agent's id and type. A rule that reads a field the hit didn't log sees it as missing.
+
+**A call to a tool no rule names leaves before the rules load.** The hook keeps `state/tools.json`: a pattern for every tool that a rule in effect names (a shadow rule runs, so its tools count; a retired rule's don't), stamped with the name, size and time of everything the rules load from: the plugin's `plugin.json` and pack files, `config.json`, and each file in `rules/` and `guards/`. A folder's own time doesn't change when a file in it is edited in place, so the files themselves are listed. The index is believed only when its stamp matches and the rules behind it were read at least two seconds after the newest change in the data folder (on a file system with a coarse clock, two quick edits can leave a file's size and time as they were). Anything else, such as no index, one that can't be read, or one whose patterns don't compile, falls through to loading the rules, which writes it again. Shell and file-write calls never take the early exit: `core`'s rules that guard antibody's own files run on them, and nothing written into the state folder may switch those off. Measured on one Windows machine on 2026-12-06, medians of 15 runs: Node alone starts in 49 ms, the hook takes 54 ms for a tool no rule names and 74 ms for a covered one.
+
+Not verified: that Claude Code runs a plugin's pre-call hook for every tool the anchored matcher names, inside subagents too. That shows only in a real session.
+
 ## A stale task list
 
 A long run can do the work and still look stuck: the person checks the task list (TodoWrite, the Task tools, or the desktop app's `update_plan`), and the list can sit on step one for hours while commits and PRs land. antibody records when a session last touched its list. When a commit, push, PR create/merge or Jira transition lands and the list is older than `stalePlanMs` (15 minutes), the model is reminded to update it, and a `stale-plan` event is logged. A session that never keeps a list hears nothing. How long a turn runs is not checked: a long turn is often what the person asked for.
