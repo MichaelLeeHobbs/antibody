@@ -172,7 +172,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `apply [<date> <n>]`: apply one of the review's proposals (see "The review");
 - `snapshot` and `replay --before`: re-run logged commands through old and new rules and list changed verdicts;
 - `report`;
-- `friction [--days N]`: what antibody itself cost your sessions (messages, refusals, forced turns and notes per 100 sessions), and checks that what it prevents is still prevented;
+- `friction [--days N]`: what antibody itself cost your sessions (messages, refusals, forced turns and notes per 100 sessions), checks that what it prevents is still prevented, and what `learned.md` loads and where the issues it names still fail;
 - `archive`, `rotate`;
 - `export`, `schedule`;
 - `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, and `--seen` to confirm them;
