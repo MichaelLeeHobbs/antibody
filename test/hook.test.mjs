@@ -2,12 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { call, cli, hook, tempHome } from './helpers.mjs';
-
-const events = (env) => {
-  const f = join(env.ANTIBODY_HOME, 'events.jsonl');
-  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-};
+import { call, cli, events, hook, tempHome } from './helpers.mjs';
 
 test('PreToolUse: deny, ask, rewrite and allow', () => {
   const h = tempHome();

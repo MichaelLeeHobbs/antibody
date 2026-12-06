@@ -18,7 +18,7 @@ antibody is a Claude Code plugin that gives Claude an immune system for its own 
 
 | | |
 |---|---|
-| **Capture** 🔬 | Hooks log every failed tool call, interrupted call, killed background task and slow call to an event log. Sessions keep no log of their own. Their one duty is to answer each failure with a one-line note: the fix, or `--type test` (a test, lint or typecheck run doing its job) or `--type intended`. antibody asks when the call that worked runs, and once more at the end of the turn for any failure still unanswered. When a session commits, pushes, opens a PR or moves a card while its task list has sat unchanged for 15 minutes, it is reminded to update the list, so the progress you check isn't stuck on step one. |
+| **Capture** 🔬 | Hooks log every failed tool call, interrupted call, killed background task and slow call to an event log. Sessions keep no log of their own. Their one duty is to answer each failure with a one-line note: the fix, or `--type test` (a test, lint or typecheck run doing its job) or `--type intended`. antibody asks when the call that worked runs, and once more at the end of the turn for any failure still unanswered. When a session commits, pushes, opens a PR or moves a card while its task list has sat unchanged for 15 minutes, it is reminded to update the list, so the progress you check isn't stuck on step one. Subagents aren't reminded (the list isn't theirs), and a reminder that changes nothing doubles the wait for the next. |
 | **Recall** 🧠 | When a call fails and the failure matches a known issue, antibody hands the fix straight back to the model in the same turn. That works in subagents too. |
 | **Prevent** 🛡️ | Before a shell command runs, rules can **rewrite** it (a certain, mechanical fix), **deny** it (naming the right form), **ask** the person (in auto mode antibody steps aside and leaves the call to Claude Code's own permission checks; in modes that never check, the ask is refused), or **warn**. |
 | **Learn** 📚 | A review command turns recent events, the "what worked next" pairs and session notes into issues and new rules. |
@@ -170,6 +170,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `apply [<date> <n>]`: apply one of the review's proposals (see "The review");
 - `snapshot` and `replay --before`: re-run logged commands through old and new rules and list changed verdicts;
 - `report`;
+- `friction [--days N]`: what antibody itself cost your sessions (messages, refusals, forced turns and notes per 100 sessions), and checks that what it prevents is still prevented;
 - `archive`, `rotate`;
 - `export`, `schedule`;
 - `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, and `--seen` to confirm them;

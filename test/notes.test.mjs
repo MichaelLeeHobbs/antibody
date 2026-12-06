@@ -3,13 +3,9 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { HOOK, ROOT, call, cli, hook, tempHome } from './helpers.mjs';
+import { HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { notesByTarget, noteType, parseNote } from '../lib/events.mjs';
 
-const events = (env) => {
-  const f = join(env.ANTIBODY_HOME, 'events.jsonl');
-  return existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
-};
 const stop = (env, extra = {}) => {
   const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'Stop', session_id: 'test-session', cwd: '/repo', ...extra }), env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
