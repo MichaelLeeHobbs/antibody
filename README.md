@@ -157,6 +157,8 @@ There's one file per root cause, `issues/AB-0001.md`: JSON front matter, then a 
 - **recurring**: seen again after the fix, so it needs strengthening;
 - **closed** or **project**: archived by hand with `issue archive`. `project` means it was a defect in your project, not something Claude did wrong.
 
+"Seen again" means a sighting: a `failure`, `timeout`, `stall` or `interrupt` that matches `when`, a matching event of a kind `when.kind` names (an issue about a slow command lists `slow`), or one added by hand with `issue seen`. A `block`, `warn`, `shadow` hit or `rewrite` is the issue's rule working, so it is not a sighting and never makes an issue recurring. `antibody issues` and `antibody report` count the same way.
+
 antibody only fixes Claude's own failures. When something is really a bug in your code, dependencies or CI, the review says so ("This is not an AI failure…"), keeps any part that was Claude's mistake, and archives the rest with `antibody issue archive <id> --project <why>`. That clears the issue's matcher (archived issues still match events otherwise) and retires the rules that name it.
 
 ## Command line
