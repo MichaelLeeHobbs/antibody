@@ -282,6 +282,13 @@ test('friction: subagent starts logged for only part of the window say since whe
   assert.match(format(m), /- Subagent starts \(logged since 2026-12-04 12:00\): 4 \(/);
 });
 
+test('friction: an agent type is counted as text, whatever a person named it', () => {
+  const odd = ['constructor', 'constructor', '__proto__'].map((agent_type, k) => ev('agent', 1, { session_id: 's1', agent_id: `o${k}`, agent_type }));
+  const m = measure([ev('session', 2, { session_id: 's1', learned: 10 }), ...odd], { days: 7, now: NOW });
+  assert.deepEqual(Object.entries(m.learned.agents.types), [['constructor', 2], ['__proto__', 1]]);
+  assert.match(format(m), /^- Subagent starts[^\n]*: 3 \(constructor 2, __proto__ 1\)\./m);
+});
+
 test('friction: a log with none of the new events says what it cannot measure about learned.md', () => {
   // Session starts without the size and no subagent starts: the release that added `antibody friction`.
   const m = measure(sample(), { rules: [denyBad], issues: [issue], days: 7, now: NOW, learned: LEARNED });
