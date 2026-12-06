@@ -50,6 +50,9 @@ test('a kind the issue\'s own matcher names still counts', () => {
   }
   assert.equal(status(fixedIssue(), slow), 'watching', 'slow is not the issue coming back unless its matcher says so');
   assert.equal(sightings(fixedIssue(), slow), 0);
+  const recovery = fixedIssue({ when: { kind: ['failure', 'recovery'], command: '^tool\\b' } });
+  assert.equal(status(recovery, [ev('recovery', HOUR)]), 'watching', 'a recovery is the call that worked, whatever the matcher names');
+  assert.equal(sightings(recovery, [ev('recovery', HOUR)]), 0);
 });
 
 test('sightings recorded by hand count as before', () => {
