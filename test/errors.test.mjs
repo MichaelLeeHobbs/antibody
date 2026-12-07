@@ -214,6 +214,8 @@ test('error events leave report and friction counts as they were; doctor warns a
   assert.match(friction(), /^antibody's own hook crashes: 2 distinct crashes on 3 days \(antibody doctor shows the newest\)$/m);
   const doc = cli(h.env, 'doctor');
   assert.equal(doc.code, 0, doc.out);
-  assert.match(doc.out, new RegExp(`^WARN  antibody's own hook crashed in the last 7 days: 2 distinct crashes on 3 days\\. The newest: TypeError: evaluate broke \\(lib/rules\\.mjs:\\d+\\)\\. To report it: .+ bug --event ${today.id}$`, 'm'));
+  assert.match(doc.out, new RegExp(`^WARN  antibody's own hook crashed 2 way\\(s\\) on 3 of the last 7 days \\(each time it let the call through\\)\\. Newest: TypeError: evaluate broke \\(lib/rules\\.mjs:\\d+\\)\\. That's a bug in antibody, not in your work: /antibody:bug reports it \\(event ${today.id}\\)\\.$`, 'm'));
+  appendFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: 'e0newest0000abcd', ts: new Date(Date.now() + 1000).toISOString(), kind: 'error', hook: 'Stop', name: 'string', message: 'thrown text' }) + '\n');
+  assert.match(cli(h.env, 'doctor').out, /^WARN {2}antibody's own hook crashed 3 way\(s\) on 3 of the last 7 days \(each time it let the call through\)\. Newest: string: thrown text\. That's a bug/m, 'no frame, no brackets for one');
   h.done();
 });
