@@ -480,6 +480,7 @@ test('the refusal gives the person a command rebuilt from what matched, never th
   for (const s of ['evil.example', 'ANTIBODY_GH', 'curl']) assert.ok(!evil.includes(s), s);
   assert.ok(tail('$(which antibody) share --submit r.md').endsWith(`\`${cliForm} share --submit <file> --as <login>\``), 'no file found: a placeholder');
   assert.ok(tail('antibody share --submit "r$(id).md"').endsWith(`\`${cliForm} share --submit <file> --as <login>\``), 'a file name a shell would expand is not copied');
+  assert.ok(tail('antibody share --submit "C:/Users/RUNNER~1/r.md"').endsWith(`\`${cliForm} share --submit "C:/Users/RUNNER~1/r.md" --as <login>\``), 'a ~ inside a Windows short name is kept, quoted');
   assert.ok(tail('antibody share --submit ~/r.md').includes(' share --submit ~/r.md --as <login>`'), '~ stays outside quotes');
   h.done();
 });
