@@ -2,17 +2,10 @@
 // PostToolUseFailure, Stop and SubagentStop.
 // It must never break a session: every error is swallowed and the hook exits 0, which lets the
 // call through.
-import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { PLUGIN_ROOT, config, ensureDir, lastReview, learnedText, paths } from '../lib/config.mjs';
-import { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } from '../lib/events.mjs';
-import { evaluate, loadRules, makeContext } from '../lib/rules.mjs';
-import { findMatches, listIssues } from '../lib/issues.mjs';
-import { dialectFor, stages } from '../lib/shell.mjs';
-import { checkEnabled, due, mayTell, notice, whatsNew } from '../lib/update.mjs';
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
@@ -27,6 +20,63 @@ function stateFile(...parts) {
   return join(dir, parts[parts.length - 1]);
 }
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+
+// The tools index (state/tools.json): a pattern for every tool that a rule in effect names, so a
+// pre-call for any other tool leaves right here, before the rules and the rest of this file's
+// imports load. It is believed only while it matches the rule files exactly; anything else (no file,
+// a file that can't be read, other rule files) falls through to loading the rules, and pre() then
+// writes it again. Shell and file-write calls never leave early: the rules that guard antibody's own
+// files run on them, and nothing written into the state folder may switch those off.
+const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const ALWAYS = new Set([...SHELLS, ...WRITERS]);
+// On a file system with a coarse clock, two edits close together can leave a rule file's size and
+// time as they were. So an index is believed only if the rules behind it were read this long after
+// the newest change to a rule file in the data folder.
+const SETTLE_MS = 2000;
+const ls = (dir, ext = '') => { try { return readdirSync(dir).filter((f) => f.endsWith(ext)).sort().map((f) => join(dir, f)); } catch { return []; } };
+// The files the rules are read from: the plugin (its version and packs), config.json (packs and rule
+// states), local rules and guards, but not what a guard imports. A folder's own time doesn't change
+// when a file in it is edited in place, so each file is listed with its size and time.
+function rulesStamp() {
+  const p = paths();
+  const row = (f) => { try { const s = statSync(f); return [f, s.size, s.mtimeMs]; } catch { return [f, -1, 0]; } };
+  const shipped = [join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), ...ls(join(PLUGIN_ROOT, 'packs')).map((d) => join(d, 'rules.mjs'))].map(row);
+  const local = [p.config, ...ls(p.rules, '.json'), ...ls(p.guards, '.mjs')].map(row);
+  return { stamp: JSON.stringify([...shipped, ...local]), newest: Math.max(...local.map((r) => r[2])) };
+}
+
+let input;
+let event;
+try {
+  input = JSON.parse(readFileSync(0, 'utf8') || '{}');
+  event = input.hook_event_name || process.argv[2];
+} catch {
+  process.exit(0);
+}
+// Set when the index was looked at and not believed: the stamp to write it under. It is taken before
+// the rules are read, so an index never claims newer rule files than the ones it was built from.
+let stale = null;
+if (event === 'PreToolUse' && typeof input.tool_name === 'string' && !ALWAYS.has(input.tool_name)) {
+  try {
+    const built = Date.now();
+    const now = rulesStamp();
+    const idx = readJson(join(paths().state, 'tools.json'));
+    stale = { stamp: now.stamp, built };
+    if (idx && idx.stamp === now.stamp && idx.built - now.newest >= SETTLE_MS && Array.isArray(idx.tools)) {
+      if (!idx.tools.some((src) => new RegExp(src).test(input.tool_name))) process.exit(0);
+      stale = null;
+    }
+  } catch {}
+}
+
+// Loaded after that exit, so it costs little more than Node starting.
+const { spawn } = await import('node:child_process');
+const { createHash } = await import('node:crypto');
+const { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } = await import('../lib/events.mjs');
+const { evaluate, loadRules, makeContext, namedInput, toolIndex } = await import('../lib/rules.mjs');
+const { findMatches, listIssues } = await import('../lib/issues.mjs');
+const { dialectFor, stages } = await import('../lib/shell.mjs');
+const { checkEnabled, due, mayTell, notice, whatsNew } = await import('../lib/update.mjs');
 
 // A call's id: the hook's tool_use_id, or a hash of what was called.
 const callId = (input) => safe(input.tool_use_id || createHash('sha1').update(JSON.stringify([input.tool_name, input.tool_input])).digest('hex').slice(0, 16));
@@ -85,7 +135,8 @@ async function pre(input) {
     sweep();
   }
   const { rules } = await loadRules();
-  const ctx = makeContext({ tool, input: input.tool_input || {}, cwd: input.cwd, session: input.session_id });
+  if (stale && real) try { writeFileSync(stateFile('tools.json'), JSON.stringify({ ...stale, tools: toolIndex(rules) })); } catch {}
+  const ctx = makeContext({ tool, input: input.tool_input || {}, cwd: input.cwd, session: input.session_id, agentId: input.agent_id, agentType: input.agent_type });
   const res = evaluate(ctx, rules);
   const mode = input.permission_mode;
   const noPerson = res.decision === 'ask' && unattended(mode);
@@ -93,7 +144,11 @@ async function pre(input) {
   if (real) {
     for (const h of res.hits) {
       const kind = h.shadow ? 'shadow' : h.action === 'deny' || (h.action === 'ask' && noPerson) ? 'block' : h.action === 'ask' && stepAside ? 'warn' : h.action;
-      log(input, { kind, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file: ctx.filePath || undefined, message: h.message, to: h.command });
+      // What a hit keeps of the input: a shell call's command (ctx.command is null on any other tool),
+      // the file path of a file-write call or for a rule that matches on it, and the fields the
+      // rule's match names. Nothing else: another tool's input can hold anything.
+      const file = WRITERS.has(tool) || h.rule.match?.filePath ? ctx.filePath || undefined : undefined;
+      log(input, { kind, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file, input: namedInput(h.rule, ctx.input), message: h.message, to: h.command });
     }
   }
   const hso = { hookEventName: 'PreToolUse' };
@@ -112,9 +167,11 @@ async function pre(input) {
         ? ` Take the alternative it names; don't reshape the command to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
         : '');
   }
-  if (res.command && hso.permissionDecision !== 'deny') hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
+  // Only a shell command is rewritten: no other tool's input is ever changed.
+  const rewritten = SHELLS.has(tool) && res.command && hso.permissionDecision !== 'deny';
+  if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
   const notes = [...res.notes];
-  if (res.command && hso.permissionDecision !== 'deny') notes.unshift(`antibody rewrote the command to: ${res.command}`);
+  if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
   if (notes.length) hso.additionalContext = notes.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
   tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow).map((h) => h.rule.id))] });
@@ -368,8 +425,6 @@ function agentStart(input) {
 }
 
 try {
-  const input = JSON.parse(readFileSync(0, 'utf8') || '{}');
-  const event = input.hook_event_name || process.argv[2];
   if (event === 'SessionStart') sessionStart(input);
   else if (event === 'SubagentStart') agentStart(input);
   else if (event === 'PreToolUse') await pre(input);

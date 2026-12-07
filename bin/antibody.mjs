@@ -8,7 +8,7 @@ import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '..
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
 import { friction } from '../lib/friction.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
-import { compile, loadRules, testRule, verdictOf, STATES } from '../lib/rules.mjs';
+import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
@@ -91,7 +91,7 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         ~/.claude/bin (CLAUDE.md, for one) asks a person first
   test                                  run every rule's own cases (exit 1 on any failure)
   snapshot                              copy local rules and guards aside, for replay --before
-  replay [--before <snapshot>] [--days N]  re-run logged commands through the rules
+  replay [--before <snapshot>] [--days N]  re-run logged calls through the rules
   report [--days N]                     the healer's numbers for the last N days (default 7)
   friction [--days N]                   what antibody itself cost sessions in the last N days (default
                                         7): messages, refusals, forced turns and notes per 100
@@ -125,6 +125,29 @@ function saveRuleState(id, state) {
   c.ruleState = { ...(c.ruleState || {}), [id]: state };
   writeFileSync(file, JSON.stringify(c, null, 2) + '\n');
   return 'config.json ruleState';
+}
+
+// The event kinds a rule logs when it acts.
+const RULE_HITS = ['block', 'ask', 'warn', 'rewrite', 'shadow'];
+
+// replay: the logged calls the rules can judge again. A shell call needs its command. Any other
+// tool's call needs what the log kept of it: its input (a failure), its file, or being a rule hit,
+// which logs the fields its rule names and may name none.
+const isShell = (e) => SHELL_TOOLS.includes(e.tool);
+const replayable = (e) => e.kind !== 'note' && (isShell(e) ? typeof e.command === 'string' : Boolean(e.tool) && (Boolean(e.input) || Boolean(e.file) || RULE_HITS.includes(e.kind)));
+// The same call from the main session and from a subagent, or from two agent types, counts twice:
+// a rule's scope can tell them apart.
+const callKey = (e) => JSON.stringify([e.tool, e.command, isShell(e) ? null : [e.input, e.file], Boolean(e.agent_id), e.agent_type]);
+const callText = (e) => (isShell(e) ? JSON.stringify(e.command) : `${e.tool} ${JSON.stringify(e.input ?? e.file ?? {})}`).slice(0, 160);
+
+// A data rule on its way in (rule add, guard port): refused with the reason, before its cases run.
+function checkNewRule(r, rules) {
+  if (!r.id || !/^[\w.-]+$/.test(r.id)) fail(`Each rule needs an id of letters, digits, dots or dashes: ${JSON.stringify(r).slice(0, 80)}`);
+  if (typeof r.check !== 'undefined') fail(`${r.id}: data rules cannot carry code`);
+  if (rules.some((x) => x.id === r.id)) fail(`${r.id} already exists`);
+  const wrong = vet(r);
+  if (wrong.length) fail(`${r.id}: ${wrong.join('\n')}`);
+  if (!r.cases?.fire?.length || !r.cases?.pass?.length) fail(`${r.id}: give at least one "fire" and one "pass" case`);
 }
 
 // The permission entries antibody needs in ~/.claude/settings.json. No entry names the plugin's
@@ -463,7 +486,7 @@ async function main() {
     case 'rules': {
       const want = opt('--state');
       const { rules } = await loadRules();
-      const events = readEvents({ since: days(30), kinds: ['block', 'ask', 'warn', 'rewrite', 'shadow'] });
+      const events = readEvents({ since: days(30), kinds: RULE_HITS });
       for (const r of rules.filter((x) => !want || x.state === want)) {
         const ev = events.filter((e) => e.rule === r.id);
         say(`${r.state.padEnd(8)} ${r.action.padEnd(7)} ${String(ev.length).padStart(4)} hits  ${r.id}  (${r.source}${r.pack ? ':' + r.pack : ''})`);
@@ -478,10 +501,7 @@ async function main() {
         const list = [].concat(JSON.parse(readText(file)));
         const { rules } = await loadRules();
         for (const r of list) {
-          if (!r.id || !/^[\w.-]+$/.test(r.id)) fail(`Each rule needs an id of letters, digits, dots or dashes: ${JSON.stringify(r).slice(0, 80)}`);
-          if (typeof r.check !== 'undefined') fail(`${r.id}: data rules cannot carry code`);
-          if (rules.some((x) => x.id === r.id)) fail(`${r.id} already exists`);
-          if (!r.cases?.fire?.length || !r.cases?.pass?.length) fail(`${r.id}: give at least one "fire" and one "pass" case`);
+          checkNewRule(r, rules);
           r.state = r.state || 'shadow';
           const f = testRule(compile(r));
           if (f.length) fail(`${r.id}: its own cases fail:\n${JSON.stringify(f, null, 2)}`);
@@ -519,12 +539,7 @@ async function main() {
       if (g.state === 'retired') fail(`${g.id} is retired already.`);
       let list;
       try { list = [].concat(JSON.parse(readText(file))); } catch (e) { fail(`${file}: ${e.message}`); }
-      for (const r of list) {
-        if (!r.id || !/^[\w.-]+$/.test(r.id)) fail(`Each rule needs an id of letters, digits, dots or dashes: ${JSON.stringify(r).slice(0, 80)}`);
-        if (typeof r.check !== 'undefined') fail(`${r.id}: data rules cannot carry code`);
-        if (rules.some((x) => x.id === r.id)) fail(`${r.id} already exists`);
-        if (!r.cases?.fire?.length || !r.cases?.pass?.length) fail(`${r.id}: give at least one "fire" and one "pass" case`);
-      }
+      for (const r of list) checkNewRule(r, rules);
       const res = portGuard(g, list, readEvents({ since: days(n) }));
       say(`Porting ${g.id} (guards/${g.file}, ${g.state}) into ${list.length} data rules from ${basename(file)}`);
       for (const o of res.own) {
@@ -643,9 +658,9 @@ async function main() {
     case 'replay': {
       const before = opt('--before');
       const n = Number(opt('--days', '30'));
-      const events = readEvents({ since: days(n) }).filter((e) => typeof e.command === 'string' && (e.tool === 'Bash' || e.tool === 'PowerShell') && e.kind !== 'note');
+      const events = readEvents({ since: days(n) }).filter(replayable);
       const seen = new Set();
-      const uniq = events.filter((e) => (seen.has(e.tool + e.command) ? false : seen.add(e.tool + e.command)));
+      const uniq = events.filter((e) => (seen.has(callKey(e)) ? false : seen.add(callKey(e))));
       const now = (await loadRules()).rules;
       if (before) {
         // The snapshot's own config.json says which rules were retired or demoted then, not today's.
@@ -656,19 +671,19 @@ async function main() {
         for (const e of uniq) {
           const a = verdictOf(e, old);
           const b = verdictOf(e, now);
-          if (a !== b) { changed++; say(`CHANGED ${a} -> ${b}  ${e.ts.slice(0, 16)} ${JSON.stringify(e.command).slice(0, 160)}`); }
+          if (a !== b) { changed++; say(`CHANGED ${a} -> ${b}  ${e.ts.slice(0, 16)} ${callText(e)}`); }
         }
-        say(`replay: ${uniq.length} distinct commands from the last ${n} days, ${changed} verdicts changed`);
+        say(`replay: ${uniq.length} distinct calls from the last ${n} days, ${changed} verdicts changed`);
         process.exit(0);
       }
       const blocks = uniq.filter((e) => e.kind === 'block');
       const nowAllowed = blocks.filter((e) => verdictOf(e, now) === 'allow');
       const counts = {};
       for (const e of uniq) { const v = verdictOf(e, now); if (v !== 'allow') counts[v] = (counts[v] || 0) + 1; }
-      say(`replay: ${uniq.length} distinct commands from the last ${n} days`);
+      say(`replay: ${uniq.length} distinct calls from the last ${n} days`);
       for (const [v, c] of Object.entries(counts).sort((a, b) => b[1] - a[1])) say(`  ${String(c).padStart(4)}  ${v}`);
       say(`blocked when logged but allowed now (false positives since fixed): ${nowAllowed.length}`);
-      for (const e of nowAllowed) say(`  ${e.ts.slice(0, 16)} ${e.rule}: ${JSON.stringify(e.command).slice(0, 160)}`);
+      for (const e of nowAllowed) say(`  ${e.ts.slice(0, 16)} ${e.rule}: ${callText(e)}`);
       return;
     }
 
@@ -921,7 +936,7 @@ function report(n, { rules, errors }) {
 
   p();
   p('## Rules');
-  const acts = events.filter((e) => ['block', 'ask', 'warn', 'rewrite', 'shadow'].includes(e.kind));
+  const acts = events.filter((e) => RULE_HITS.includes(e.kind));
   for (const r of rules) {
     const ev = acts.filter((e) => e.rule === r.id);
     if (!ev.length && r.state !== 'shadow') continue;

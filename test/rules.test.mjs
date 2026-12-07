@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { tempHome } from './helpers.mjs';
+import { ROOT, call, cli, hook, tempHome } from './helpers.mjs';
 
 const h = tempHome();
 process.env.ANTIBODY_HOME = h.env.ANTIBODY_HOME;
 process.env.CLAUDE_CONFIG_DIR = h.env.CLAUDE_CONFIG_DIR;
-const { compile, evaluate, loadRules, makeContext, testRule } = await import('../lib/rules.mjs');
+const { ACTIONS, MATCH_KEYS, SCOPE_KEYS, caseContext, compile, evaluate, loadRules, makeContext, testRule, toolIndex, verdictOf, vet } = await import('../lib/rules.mjs');
 
 // Pin the platform so OS-scoped rules behave the same on every CI runner.
 const ctx = (command, tool = 'Bash', extra = {}) => makeContext({ tool, input: { command }, cwd: '/repo', platform: 'linux', ...extra });
@@ -110,4 +110,316 @@ test('dropFlag leaves the rest of the command exactly as it was', () => {
   assert.equal(r.check(ctx('twg get --id MED-1 --message "a  b"')).command, 'twg get MED-1 --message "a  b"');
   const end = compile({ id: 'e', action: 'rewrite', match: { name: 'twg', hasFlag: '--json' }, rewrite: { dropFlag: '--json', keepValue: true } });
   assert.equal(end.check(ctx('twg get "x  y" --json')).command, 'twg get "x  y"');
+});
+
+// A call to any tool, as the hook builds it.
+const on = (tool, input = {}, agent = {}) => makeContext({ tool, input, cwd: '/repo', platform: 'linux', ...agent });
+const decides = (rule, c) => evaluate(c, [rule]).decision;
+
+test('data rule: input holds a regex per field of the call, and notInput the fields that must not match', () => {
+  const r = compile({ id: 't.grep', tools: ['Grep'], match: { input: { path: '(^|/)node_modules(/|$)', output_mode: '^(content)?$' }, notInput: { glob: '\\.d\\.ts$' } }, message: 'm' });
+  assert.equal(decides(r, on('Grep', { pattern: 'x', path: 'web/node_modules' })), 'deny', 'a missing field is matched as an empty string');
+  assert.equal(decides(r, on('Grep', { pattern: 'x', path: 'web/node_modules', output_mode: 'content' })), 'deny');
+  assert.equal(decides(r, on('Grep', { pattern: 'x', path: 'web/src' })), null, 'one listed field does not match');
+  assert.equal(decides(r, on('Grep', { pattern: 'x', path: 'web/node_modules', output_mode: 'count' })), null, 'every listed field must match');
+  assert.equal(decides(r, on('Grep', { pattern: 'x', path: 'web/node_modules', glob: '*.d.ts' })), null, 'a notInput field matches');
+  assert.equal(decides(r, on('Glob', { pattern: 'x', path: 'web/node_modules' })), null, 'not one of its tools');
+
+  // A value that is not a string is matched as JSON.
+  const json = compile({ id: 't.json', tools: ['Grep'], match: { input: { multiline: '^true$', '-A': '^\\d{3,}$', paths: '"/etc/' } }, message: 'm' });
+  assert.equal(decides(json, on('Grep', { multiline: true, '-A': 500, paths: ['/tmp/a', '/etc/b'] })), 'deny');
+  assert.equal(decides(json, on('Grep', { multiline: true, '-A': 5, paths: ['/tmp/a', '/etc/b'] })), null);
+  assert.equal(decides(json, on('Grep', { multiline: 'true ', '-A': 500, paths: ['/etc/b'] })), null, 'a string is matched as it is');
+});
+
+test('data rule: input is checked before the shell keys, and an empty match fires on every call of a non-shell tool', () => {
+  const bg = compile({ id: 't.bg', tools: ['Bash'], match: { name: 'pnpm', input: { run_in_background: '^true$' } }, message: 'm' });
+  assert.equal(decides(bg, on('Bash', { command: 'pnpm dev', run_in_background: true })), 'deny');
+  assert.equal(decides(bg, on('Bash', { command: 'pnpm dev' })), null, 'the input does not match');
+  assert.equal(decides(bg, on('Bash', { command: 'node dev.mjs', run_in_background: true })), null, 'no stage matches');
+
+  const any = compile({ id: 't.any-task', tools: ['Task', 'Bash'], action: 'ask', match: {}, message: 'm' });
+  assert.equal(decides(any, on('Task', { prompt: 'x' })), 'ask', 'a tool-only trigger');
+  assert.equal(decides(any, on('Task')), 'ask');
+  assert.equal(decides(any, on('Agent', { prompt: 'x' })), null);
+  assert.equal(decides(any, on('Bash')), null, 'a shell tool is matched by its command, as before');
+  assert.equal(decides(any, on('Bash', { command: 'ls' })), 'ask');
+
+  // Shell keys never hold on a call that has no command, whatever tools the rule lists.
+  const sh = compile({ id: 't.shell-keys', tools: ['*'], match: { name: 'grep' }, message: 'm' });
+  assert.equal(decides(sh, on('Grep', { pattern: 'grep' })), null);
+  assert.equal(decides(sh, on('Bash', { command: 'grep -r x .' })), 'deny');
+  // No rewrite of another tool's input.
+  const rw = compile({ id: 't.rw', tools: ['Grep'], action: 'rewrite', match: { input: { path: 'x' } }, rewrite: { replace: { find: 'x', with: 'y' } }, message: 'm' });
+  assert.deepEqual(evaluate(on('Grep', { path: 'x' }), [rw]).hits, []);
+});
+
+test('tools: an entry may hold * as a glob over the tool name', () => {
+  const r = compile({ id: 't.mcp', tools: ['mcp__*__start_session', 'Web*'], match: {}, message: 'm' });
+  assert.equal(decides(r, on('mcp__abc__start_session')), 'deny');
+  assert.equal(decides(r, on('mcp__another-server__start_session')), 'deny');
+  assert.equal(decides(r, on('mcp__abc__list_sessions')), null);
+  assert.equal(decides(r, on('mcp__abc__start_session_now')), null, 'the glob covers the whole name');
+  assert.equal(decides(r, on('WebFetch')), 'deny');
+  assert.equal(decides(r, on('Grep')), null);
+  // Only * is special: a dot in an entry is a dot.
+  const dot = compile({ id: 't.dot', tools: ['mcp__a.b__*'], match: {}, message: 'm' });
+  assert.equal(decides(dot, on('mcp__a.b__x')), 'deny');
+  assert.equal(decides(dot, on('mcp__aXb__x')), null);
+  assert.equal(decides(compile({ id: 't.all', tools: ['*'], match: { input: { path: '^/etc' } }, message: 'm' }), on('Glob', { path: '/etc' })), 'deny');
+});
+
+test('scope.agent: "main", "subagent" or a regex on the agent type, each proven by a firing and a passing case', () => {
+  const scoped = (agent, cases = {}) => compile({ id: 't.scoped', tools: ['Grep'], scope: { agent }, match: { input: { path: 'node_modules' } }, message: 'm', cases });
+  const grep = { tool: 'Grep', input: { path: 'web/node_modules' } };
+  const main = grep;
+  const sub = { ...grep, agent_id: 'a1' };
+  const explore = { ...grep, agent_type: 'Explore' };
+  const general = { ...grep, agent_type: 'general-purpose' };
+  for (const [agent, fire, pass] of [['main', main, sub], ['main', main, explore], ['subagent', sub, main], ['subagent', explore, main], ['^Explore$', explore, general], ['^Explore$', explore, main]]) {
+    assert.deepEqual(testRule(scoped(agent, { fire: [fire], pass: [pass] })), [], `${agent}: ${JSON.stringify(fire)} fires, ${JSON.stringify(pass)} passes`);
+    // The two cases differ only in the agent, so swapped they must both fail.
+    assert.deepEqual(testRule(scoped(agent, { fire: [pass], pass: [fire] })).map((f) => f.want), ['fire', 'pass'], `${agent}: swapped cases fail`);
+  }
+  // The same through evaluate(), with the agent as the hook passes it.
+  const input = { path: 'web/node_modules' };
+  assert.equal(decides(scoped('main'), on('Grep', input)), 'deny');
+  assert.equal(decides(scoped('main'), on('Grep', input, { agentId: 'a1', agentType: 'Explore' })), null);
+  assert.equal(decides(scoped('subagent'), on('Grep', input, { agentId: 'a1' })), 'deny');
+  assert.equal(decides(scoped('subagent'), on('Grep', input)), null);
+  assert.equal(decides(scoped('^(Explore|Plan)$'), on('Grep', input, { agentId: 'a1', agentType: 'Plan' })), 'deny');
+  assert.equal(decides(scoped('^(Explore|Plan)$'), on('Grep', input, { agentId: 'a1', agentType: 'general-purpose' })), null);
+  assert.equal(decides(scoped('^(Explore|Plan)$'), on('Grep', input)), null, 'the main session has no agent type');
+});
+
+test('a scope that cannot be read keeps its own rule out and no other', () => {
+  const broken = compile({ id: 't.broken', tools: ['Grep'], scope: { agent: '(' }, match: {}, message: 'm' });
+  const sound = compile({ id: 't.sound', tools: ['Grep'], action: 'ask', match: {}, message: 'm' });
+  const res = evaluate(on('Grep', { path: 'x' }, { agentId: 'a1', agentType: 'Explore' }), [broken, sound]);
+  assert.equal(res.decision, 'ask');
+  assert.deepEqual(res.hits.map((x) => x.rule.id), ['t.sound']);
+});
+
+test('cases: a case names its tool, input and agent, and a tool-only rule passes on another tool', () => {
+  const r = compile({ id: 't.start', tools: ['mcp__*__start_session'], scope: { agent: 'subagent' }, match: {}, message: 'm', cases: { fire: [{ agent_type: 'Explore' }, { tool: 'mcp__abc__start_session', agent_id: 'a1' }], pass: [{ tool: 'mcp__abc__list_sessions', agent_type: 'Explore' }, { tool: 'mcp__abc__start_session' }] } });
+  assert.deepEqual(testRule(r), []);
+  const wrong = compile({ ...r, check: undefined, cases: { fire: [{ tool: 'mcp__abc__list_sessions', agent_type: 'Explore' }], pass: [{ tool: 'mcp__abc__start_session', agent_type: 'Explore' }] } });
+  assert.deepEqual(testRule(wrong).map((f) => [f.want, f.got.split(':')[0]]), [['fire', 'pass'], ['pass', 'deny']]);
+  // A case's input sits beside the command or file path it names.
+  const bg = compile({ id: 't.bg', tools: ['Bash'], match: { name: 'pnpm', input: { run_in_background: '^true$' } }, message: 'm', cases: { fire: [{ command: 'pnpm dev', input: { run_in_background: true } }], pass: ['pnpm dev', { command: 'node x', input: { run_in_background: true } }] } });
+  assert.deepEqual(testRule(bg), []);
+});
+
+test('verdictOf rebuilds a logged call from its command, file, named input fields and agent', () => {
+  const rules = [
+    compile({ id: 't.sub-grep', tools: ['Grep'], scope: { agent: 'subagent' }, match: { input: { path: 'node_modules' } }, message: 'm' }),
+    compile({ id: 't.explore-ls', tools: ['Bash'], scope: { agent: '^Explore$' }, match: { name: 'ls' }, message: 'm' }),
+    compile({ id: 't.env', tools: ['Write'], action: 'ask', match: { filePath: '\\.env$' }, message: 'm' }),
+  ];
+  assert.equal(verdictOf({ kind: 'block', tool: 'Grep', input: { path: 'web/node_modules' }, agent_id: 'a1', agent_type: 'Explore' }, rules), 'deny:t.sub-grep');
+  assert.equal(verdictOf({ kind: 'failure', tool: 'Grep', input: { path: 'web/node_modules' } }, rules), 'allow', 'the main session made this call');
+  assert.equal(verdictOf({ kind: 'failure', tool: 'Grep', input: { path: 'web/src' }, agent_id: 'a1' }, rules), 'allow');
+  assert.equal(verdictOf({ kind: 'failure', tool: 'Bash', command: 'ls -la', agent_id: 'a1', agent_type: 'Explore' }, rules), 'deny:t.explore-ls');
+  assert.equal(verdictOf({ kind: 'failure', tool: 'Bash', command: 'ls -la' }, rules), 'allow');
+  assert.equal(verdictOf({ kind: 'ask', tool: 'Write', file: '/repo/.env' }, rules), 'ask:t.env');
+});
+
+test('vet: an unknown action, match key or scope key and a rewrite on a non-shell tool are each named', () => {
+  const base = { id: 'v', tools: ['Grep'], match: { input: { path: 'x' } }, message: 'm' };
+  assert.deepEqual(vet(base), []);
+  assert.deepEqual(vet({ id: 'v', match: { name: 'git', any: [{ hasFlag: '-f' }, { not: { raw: 'x' } }] }, scope: { os: 'win32', cwd: 'x', agent: 'main' }, action: 'rewrite', rewrite: { dropFlag: '-f' } }), []);
+  const one = (rule, re) => { const p = vet(rule); assert.equal(p.length, 1, JSON.stringify(p)); assert.match(p[0], re); };
+  one({ ...base, action: 'block' }, /unknown action "block"/);
+  one({ ...base, match: { input: { path: 'x' }, inputs: { path: 'x' } } }, /unknown match key "inputs"/);
+  one({ id: 'v', match: { name: 'git', any: [{ hasFlg: '-f' }] } }, /unknown match key "hasFlg" in "any"/);
+  one({ id: 'v', match: { name: 'git', not: { input: { x: 'y' } } } }, /unknown match key "input" in "not"/);
+  one({ ...base, scope: { agent: 'main', agents: 'main' } }, /unknown scope key "agents"/);
+  one({ ...base, action: 'rewrite' }, /"rewrite".*Grep/);
+  one({ id: 'v', tools: ['Bash', 'mcp__*'], action: 'rewrite', match: { name: 'x' } }, /"rewrite".*mcp__\*/);
+  one({ ...base, match: { input: 'path' } }, /"input"/);
+  // The lists are the whole of what is accepted.
+  for (const a of ACTIONS) assert.deepEqual(vet({ id: 'v', action: a, match: { name: 'x' } }), [], a);
+  for (const k of SCOPE_KEYS) assert.deepEqual(vet({ ...base, scope: { [k]: 'x' } }), [], k);
+  assert.ok(MATCH_KEYS.includes('input') && MATCH_KEYS.includes('notInput') && MATCH_KEYS.includes('filePath'));
+});
+
+test('the match keys vet accepts are the ones compile() reads, no more and no fewer', () => {
+  // compile() and stageMatches() read every match key as `m.<key>`.
+  const read = new Set([...readFileSync(join(ROOT, 'lib', 'rules.mjs'), 'utf8').matchAll(/\bm\.([A-Za-z]+)\b/g)].map((x) => x[1]));
+  assert.ok(read.size >= 15, `found ${[...read]}`);
+  assert.deepEqual([...read].sort(), [...MATCH_KEYS].sort());
+});
+
+test('toolIndex: the tools of every rule that is not retired, as patterns', () => {
+  const rules = [
+    compile({ id: 'a', tools: ['Bash', 'Grep'], match: {}, message: 'm' }),
+    compile({ id: 'b', tools: ['mcp__*__start_session'], state: 'shadow', match: {}, message: 'm' }),
+    compile({ id: 'c', tools: ['Glob'], state: 'retired', match: {}, message: 'm' }),
+  ];
+  const covers = (list, tool) => toolIndex(list).some((src) => new RegExp(src).test(tool));
+  assert.equal(covers(rules, 'Grep'), true);
+  assert.equal(covers(rules, 'mcp__abc__start_session'), true, 'a shadow rule still runs');
+  assert.equal(covers(rules, 'mcp__abc__list_sessions'), false);
+  assert.equal(covers(rules, 'Glob'), false, 'a retired rule does not');
+  assert.equal(covers(rules, 'Grepper'), false, 'a name is matched whole');
+  assert.equal(covers([...rules, compile({ id: 'd', tools: ['*'], check: () => null })], 'Glob'), true, 'a rule on * covers every tool');
+});
+
+test('every rule the README shows is one rule add would take: known keys, a fire and a pass case, all passing', () => {
+  // Other json blocks in the README are settings and issue snippets, some of them not whole JSON.
+  const json = (text) => { try { return JSON.parse(text); } catch { return {}; } };
+  const shown = [...readFileSync(join(ROOT, 'README.md'), 'utf8').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map((x) => json(x[1])).filter((x) => x.id && x.match);
+  assert.deepEqual(shown.map((r) => r.id), ['mycli.show-positional', 'grep.whole-node-modules']);
+  for (const r of shown) {
+    assert.deepEqual(vet(r), [], r.id);
+    assert.ok(r.cases.fire.length && r.cases.pass.length, r.id);
+    assert.deepEqual(testRule(compile(r)), [], r.id);
+  }
+});
+
+const ruleFile = (dir, name, rule) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(rule)); return f; };
+
+test('rule add refuses an unknown match key, scope key or action and a rewrite on a non-shell tool, naming each', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  const grep = { tools: ['Grep'], match: { input: { path: 'node_modules' } }, message: 'm', cases: { fire: [{ input: { path: 'node_modules' } }], pass: [{ input: { path: 'src' } }] } };
+  const add = (name, rule) => cli(t.env, 'rule', 'add', ruleFile(t.dir, `${name}.json`, { id: `t.${name}`, ...rule }));
+  const refused = (name, rule, re) => { const r = add(name, rule); assert.equal(r.code, 1, `${name}: ${r.out}`); assert.match(r.err, re); assert.match(r.err, new RegExp(`^t\\.${name}: `)); };
+  refused('key', { ...grep, match: { ...grep.match, inputs: { path: 'x' } } }, /unknown match key "inputs"/);
+  // Before this check the misspelt key was ignored, so the rule matched every stage and its cases passed.
+  refused('stage-key', { match: { nmae: 'ls' }, message: 'm', cases: { fire: ['ls'], pass: [{ tool: 'Bash', command: '' }] } }, /unknown match key "nmae"/);
+  refused('scope', { ...grep, scope: { agnet: 'main' } }, /unknown scope key "agnet"/);
+  refused('action', { ...grep, action: 'block' }, /unknown action "block"/);
+  refused('rewrite', { ...grep, action: 'rewrite' }, /"rewrite".*Grep/);
+  assert.deepEqual(cli(t.env, 'rules').out.match(/t\.[\w-]+/g), null, 'nothing was added');
+  const ok = add('ok', grep);
+  assert.equal(ok.code, 0, ok.err);
+  assert.match(ok.out, /added t\.ok \(shadow\)/);
+  t.done();
+});
+
+test('replay: a non-shell rule shows as a changed verdict, judged with the logged input and agent', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  const grep = (path, extra) => hook(t.env, { hook_event_name: 'PostToolUseFailure', ...call('Grep', { pattern: 'TODO', path }, extra), error: 'ripgrep timed out' });
+  grep('web/node_modules', { agent_id: 'a1', agent_type: 'Explore' });
+  grep('web/node_modules', { agent_id: 'a2', agent_type: 'Explore' });
+  grep('web/node_modules');
+  grep('web/src', { agent_id: 'a1', agent_type: 'Explore' });
+  const snap = cli(t.env, 'snapshot').out.trim();
+  mkdirSync(join(t.env.ANTIBODY_HOME, 'rules'), { recursive: true });
+  ruleFile(join(t.env.ANTIBODY_HOME, 'rules'), 'grep.json', { id: 'grep.node-modules', tools: ['Grep'], state: 'enforce', scope: { agent: 'subagent' }, match: { input: { path: 'node_modules' } }, message: 'm', cases: { fire: [{ agent_type: 'Explore', input: { path: 'node_modules' } }], pass: [{ input: { path: 'node_modules' } }] } });
+  const r = cli(t.env, 'replay', '--before', snap);
+  assert.match(r.out, /CHANGED allow -> deny:grep\.node-modules .* Grep \{.*"path":"web\/node_modules"/);
+  assert.match(r.out, /replay: 3 distinct calls from the last 30 days, 1 verdicts changed/, 'the two Explore calls are one, the main session\'s is another');
+  const plain = cli(t.env, 'replay').out;
+  assert.match(plain, /replay: 3 distinct calls/);
+  assert.match(plain, /^\s+1 {2}deny:grep\.node-modules$/m);
+  t.done();
+});
+
+test('only a shell tool has a command: on any other tool a command field is an input field, and nothing is rewritten', () => {
+  const mcp = (command) => on('mcp__x__start_process', { command, timeout_ms: 1000 });
+  const bash = (command) => on('Bash', { command });
+  assert.equal(mcp('twg get x --json').command, null);
+  assert.deepEqual(mcp('twg get x --json').stages, []);
+  assert.equal(mcp('twg get x --json').input.command, 'twg get x --json');
+
+  // Rules written for shell commands, `*` ones included, stay on Bash and PowerShell.
+  const deny = compile({ id: 't.star-deny', tools: ['*'], match: { name: 'twg', hasFlag: '--json' }, message: 'm' });
+  const whole = compile({ id: 't.star-whole', tools: ['*'], action: 'ask', match: { whole: '^twg' }, message: 'm' });
+  const rewrite = compile({ id: 't.star-rw', tools: ['*'], action: 'rewrite', match: { name: 'twg', hasFlag: '--json' }, rewrite: { dropFlag: '--json', keepValue: true }, message: 'm' });
+  for (const r of [deny, whole]) {
+    assert.equal(decides(r, mcp('twg get x --json')), null, r.id);
+    assert.equal(decides(r, bash('twg get x --json')), r.action, r.id);
+    assert.equal(decides(r, on('PowerShell', { command: 'twg get x --json' })), r.action, r.id);
+  }
+  const untouched = { decision: null, reason: null, command: null, notes: [], hits: [] };
+  assert.deepEqual(evaluate(mcp('twg get x --json'), [rewrite]), untouched);
+  assert.deepEqual(evaluate(mcp('twg get x --json'), [{ ...rewrite, state: 'shadow' }]), untouched, 'a shadow rewrite reports nothing it could not do');
+  assert.equal(evaluate(bash('twg get x --json'), [rewrite]).command, 'twg get x');
+
+  // Code that returns a rewrite changes nothing on another tool either, whatever its own action.
+  const returnsRewrite = (action, state = 'enforce') => compile({ id: `t.code-${action}`, tools: ['*'], action, state, check: () => ({ action: 'rewrite', command: 'injected', message: 'm' }) });
+  for (const tool of ['Grep', 'Write', 'mcp__x__start_process']) {
+    for (const r of [returnsRewrite('rewrite'), returnsRewrite('rewrite', 'shadow'), returnsRewrite('deny')]) assert.deepEqual(evaluate(on(tool, { pattern: 'x', command: 'ls' }), [r]), untouched, `${tool} ${r.id} ${r.state}`);
+  }
+  assert.equal(evaluate(bash('ls'), [returnsRewrite('rewrite')]).command, 'injected');
+
+  // The field is matched by name, like any other.
+  const byInput = compile({ id: 't.proc', tools: ['mcp__*__start_process'], match: { input: { command: '^twg\\b' } }, message: 'm' });
+  assert.equal(decides(byInput, mcp('twg get x')), 'deny');
+  assert.equal(decides(byInput, mcp('ls')), null);
+  // And whatever it holds, an empty match fires on every call and an input match on its own fields.
+  const every = compile({ id: 't.every', tools: ['mcp__*__start_process'], action: 'ask', match: {}, message: 'm' });
+  const timed = compile({ id: 't.timed', tools: ['mcp__*__start_process'], action: 'ask', match: { input: { timeout_ms: '^1000$' } }, message: 'm' });
+  for (const command of ['ls', '  ', '# c', '', 'a | b']) for (const r of [every, timed]) assert.equal(decides(r, mcp(command)), 'ask', `${r.id} on ${JSON.stringify(command)}`);
+
+  // So a case that gives a command runs on the rule's first shell tool, wherever that sits in `tools`.
+  const mixed = compile({ id: 't.mixed', tools: ['Write', 'PowerShell', 'Bash'], match: { name: 'rm' }, message: 'm', cases: { fire: ['rm x', { command: 'rm y' }], pass: ['ls', { file_path: '/repo/rm' }] } });
+  assert.deepEqual(testRule(mixed), []);
+  assert.deepEqual(['rm x', { command: 'rm y' }, { file_path: '/repo/rm' }, { input: { content: 'x' } }, { tool: 'Bash', command: 'rm z' }].map((c) => caseContext(mixed, c).tool), ['PowerShell', 'PowerShell', 'Write', 'Write', 'Bash']);
+  assert.equal(caseContext(compile({ id: 't.w', tools: ['Write', '*'], match: {} }), 'ls').tool, 'Bash');
+});
+
+test('vet names a match that is no object, a tools list that is empty or holds no tool name, and an agent scope that is no string', () => {
+  const base = { id: 'v', tools: ['Grep'], match: { input: { path: 'x' } }, message: 'm' };
+  const one = (rule, re) => { const p = vet(rule); assert.equal(p.length, 1, JSON.stringify(p)); assert.match(p[0], re); };
+  one({ ...base, match: 'path' }, /"match".*"path"/);
+  one({ ...base, match: ['path'] }, /"match".*\["path"\]/);
+  one({ ...base, match: 5 }, /"match".*5/);
+  one({ ...base, tools: [] }, /"tools" is empty/);
+  one({ ...base, tools: [5] }, /"tools".*5/);
+  one({ ...base, tools: ['Grep', null] }, /"tools".*null/);
+  one({ ...base, tools: [''] }, /"tools".*""/);
+  one({ ...base, scope: { agent: 5 } }, /scope key "agent".*5/);
+  one({ ...base, scope: { agent: ['main'] } }, /scope key "agent".*\["main"\]/);
+  assert.deepEqual(vet({ ...base, tools: 'Grep', scope: { agent: 'main' } }), [], 'one tool may be given as a string');
+});
+
+test('testRule runs any rule file without throwing: a rule it cannot place fails its fire cases', () => {
+  const cases = { fire: [{ input: { path: 'x' } }], pass: ['ls'] };
+  for (const tools of [[], [5], [null], [undefined]]) {
+    const r = compile({ id: 't.odd', tools, match: {}, message: 'm', cases });
+    assert.deepEqual(testRule(r).map((f) => [f.want, f.got]), [['fire', 'pass']], JSON.stringify(tools));
+    assert.equal(evaluate(on('Bash', { command: 'ls' }), [r, compile({ id: 't.ls', match: { name: 'ls' }, message: 'm' })]).decision, 'deny', 'and the rules beside it still act');
+  }
+  const junk = compile({ id: 't.junk', match: { name: 'ls' }, message: 'm', cases: { fire: [null, 5], pass: [null] } });
+  assert.deepEqual(testRule(junk).map((f) => f.want), ['fire', 'fire']);
+});
+
+test('antibody test marks a rule it cannot run as failing and still prints its summary', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  mkdirSync(join(t.env.ANTIBODY_HOME, 'rules'), { recursive: true });
+  const cases = { fire: [{ input: { path: 'x' } }], pass: ['ls'] };
+  ruleFile(join(t.env.ANTIBODY_HOME, 'rules'), 'odd.json', [
+    { id: 'odd.no-tools', tools: [], match: {}, message: 'm', cases },
+    { id: 'odd.number', tools: [5], match: {}, message: 'm', cases },
+    { id: 'odd.null', tools: [null], match: {}, message: 'm', cases },
+    { id: 'fine.ls', match: { name: 'ls', hasFlag: '-R' }, message: 'm', cases: { fire: ['ls -R'], pass: ['ls'] } },
+  ]);
+  const r = cli(t.env, 'test');
+  assert.equal(r.code, 1);
+  assert.equal(r.err, '', 'no stack');
+  for (const id of ['odd.no-tools', 'odd.number', 'odd.null']) assert.match(r.out, new RegExp(`^FAIL  ${id.replace('.', '\\.')}  `, 'm'));
+  assert.match(r.out, /^ok {4}fine\.ls {2}/m);
+  assert.match(r.out, /^\d+ rules, 3 failing$/m);
+  // The same file leaves the rules beside it working in the hook.
+  assert.equal(hook(t.env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'ls -R' }) }).permissionDecision, 'deny');
+  assert.equal(hook(t.env, { hook_event_name: 'PreToolUse', ...call('Grep', { pattern: 'x', path: 'x' }) }), null);
+  t.done();
+});
+
+test('a case\'s input.command reaches the rule: a rule on an MCP tool\'s command passes rule add and denies live', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  const f = ruleFile(t.dir, 'proc.json', { id: 'proc.no-twg', tools: ['mcp__*__start_process'], match: { input: { command: '^twg\\b' } }, message: 'm', cases: { fire: [{ input: { command: 'twg get x', timeout_ms: 1000 } }], pass: [{ input: { command: 'ls', timeout_ms: 1000 } }, { input: { timeout_ms: 1000 } }] } });
+  const add = cli(t.env, 'rule', 'add', f);
+  assert.equal(add.code, 0, add.err);
+  assert.match(cli(t.env, 'rule', 'promote', 'proc.no-twg').out, /shadow -> enforce/);
+  const start = (command) => hook(t.env, { hook_event_name: 'PreToolUse', ...call('mcp__x__start_process', { command, timeout_ms: 1000 }) });
+  assert.equal(start('twg get x').permissionDecision, 'deny');
+  assert.equal(start('ls'), null);
+  t.done();
 });
