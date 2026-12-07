@@ -14,6 +14,25 @@ And it's never just the once. It's the `--id` flag that was never a flag, for th
 
 antibody is a Claude Code plugin that gives Claude an immune system for its own tool mistakes. It catches a failure the first time, remembers the cure, and hands it back the next time, often before the bad command even runs. The `grep` that would have waited forever gets refused in milliseconds, along with a polite note about which file it forgot.
 
+## Does it work? Real numbers
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg">
+  <img alt="On one install, Nov 2 to Dec 7 2026: 26 of 26 commands that would have hung refused before they ran; worktree command failures down from 99.1 to 1.5 per 100 sessions after a learned fix; over-cap subagent launches down from 56.5 to 0; 51 root causes learned by the daily review." src="docs/assets/stats-light.svg" width="100%">
+</picture>
+
+From the maintainer's own install, Nov 2 to Dec 7, 2026 (36 days, 255 sessions, 1,502 failed tool calls logged), and from this repository at 0.11.1. One person's machine is not a benchmark; these are what that machine logged.
+
+| | Number | Where it comes from |
+|---|---|---|
+| Hangs stopped | 26 commands that would have waited on stdin forever, refused before they ran; all 26 still refused (or rewritten to a safe form) by today's rules | event log; `antibody friction` G1 |
+| Fixes that held | failures per 100 sessions, before → after the learned fix: compound commands in an isolated worktree 99.1 → 1.5; subagent launches past the concurrency cap 56.5 → 0; `git show` paths mangled by Git Bash 13.3 → 0; shell `grep` on a guessed path 59.3 → 10.4 | `antibody friction` G3 |
+| A fix that didn't | `cat`/`ls` on guessed paths: 62.6 → 59. Rules can't stop a wrong guess, so 0.11.0 hands back the tracked files with that name instead | `antibody friction` G3 |
+| Learning | 51 root causes filed and 13 local rules written by 23 unattended review runs | data folder; `antibody issues`, `antibody rules` |
+| Answers | failures answered with a one-line note: 29% when asked only at the failure (Nov 25 to Dec 2), 88% since antibody also asks when the fix runs and at the end of the turn (last 7 days) | [CHANGELOG](CHANGELOG.md) 0.10.0; `antibody report` |
+| Cost | the hook adds 5 ms over Node's own 49 ms start on an uncovered call, 25 ms on a covered one | [docs/design.md](docs/design.md) (medians of 15 runs, one Windows machine) |
+| Tested | 327 tests, all passing; CI runs them on Linux, macOS and Windows | `node test/run.mjs` |
+
 ## How the immune system works
 
 | | |
