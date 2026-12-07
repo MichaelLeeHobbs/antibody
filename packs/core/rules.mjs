@@ -2,13 +2,13 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, norm, paths, under } from '../../lib/config.mjs';
-import { DIALECT, dialectFor, flagValue, hasFlag, stages } from '../../lib/shell.mjs';
+import { DIALECT, dialectFor, flagValue, hasFlag, stages, substitutions } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
 import { ON_COMMAND, ON_RULE, SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
 
 const home = () => norm(claudeDir());
 // Commands that run the command named after them, so `timeout 60 antibody ...` is still antibody.
-const WRAPPERS = new Set(['node', 'bun', 'deno', 'npx', 'pnpx', 'env', 'command', 'exec', 'builtin', 'timeout', 'nohup', 'nice', 'time', 'xargs', 'sudo', 'stdbuf', 'setsid', 'start-process', 'call']);
+const WRAPPERS = new Set(['node', 'bun', 'deno', 'npx', 'pnpx', 'env', 'command', 'exec', 'builtin', 'timeout', 'nohup', 'nice', 'time', 'xargs', 'sudo', 'stdbuf', 'setsid', 'start-process', 'call', 'winpty']);
 const base = (w) => String(w).replace(/^.*[\\/]/, '').toLowerCase();
 const isAntibody = (w) => /^antibody(?:\.mjs|\.cmd)?$/.test(base(w));
 const isGh = (w) => /^gh(?:\.exe)?$/.test(base(w));
@@ -38,42 +38,63 @@ function runText(ctx) {
     if (RUNNERS.has(st.name) || (st.name === 'cmd' && opt(/^\/[ck]$/i)) || (/^(?:pwsh|powershell)$/.test(st.name) && opt(/^-(?:c|command)$/i)) || (/^(?:sh|bash|zsh|dash|ksh)$/.test(st.name) && opt(/^-[a-z]*c$/))) out.push(st.orig);
   }
   const c = String(ctx.command || '');
-  out.push(...substitutions(c));
+  for (const m of c.matchAll(/\$\(([^()]{0,4000})\)/g)) out.push(m[1]);
   if (ctx.tool !== 'PowerShell') for (const m of c.matchAll(/`([^`]{0,4000})`/g)) out.push(m[1]);
   return out;
 }
-// The text of every $(...) in a command, nested ones too, each read over a bounded window.
-function substitutions(c) {
-  const out = [];
-  for (let i = c.indexOf('$('); i >= 0 && out.length < 50; i = c.indexOf('$(', i + 2)) {
-    let depth = 0;
-    let k = i + 1;
-    for (; k < c.length && k < i + 4000; k++) {
-      if (c[k] === '(') depth++;
-      else if (c[k] === ')' && --depth === 0) break;
-    }
-    out.push(c.slice(i + 2, k));
-  }
-  return out;
+// The script a stage hands to another shell or to eval, as { text, dialect }, or null.
+const SH = /^(?:sh|bash|zsh|dash|ksh)$/;
+const EVALS = /^(?:eval|iex|invoke-expression)$/;
+const exe = (w) => base(w).replace(/\.exe$/, '');
+function handsScript(st) {
+  const k = runsAt(st, (w) => SH.test(exe(w)) || EVALS.test(exe(w)) || /^(?:cmd|pwsh|powershell)$/.test(exe(w)));
+  if (k < 0) return null;
+  const n = exe(st.argv[k]);
+  if (EVALS.test(n)) return { text: st.argv.slice(k + 1).join(' '), dialect: n === 'eval' ? DIALECT.BASH : DIALECT.PWSH };
+  const flag = SH.test(n) ? /^-[a-z]*c$/ : n === 'cmd' ? /^\/[ck]$/i : /^-(?:c|command)$/i;
+  const f = st.argv.findIndex((a, i) => i > k && flag.test(a));
+  if (f < 0) return null;
+  return { text: SH.test(n) ? st.argv[f + 1] ?? '' : st.argv.slice(f + 1).join(' '), dialect: /^pwsh|^powershell/.test(n) ? DIALECT.PWSH : DIALECT.BASH };
 }
-// The parser leaves a loop's, an if's or a group's keyword at the front of the stage that holds its
-// first command (`do gh issue create ...`), so that command is read again without it.
-const LEAD = /^\s*(?:(?:do|then|else|elif|!|\{)\s+|\(+\s*)/;
-// Every command a call runs: allStages(), the commands inside loop and if bodies and groups, and those
-// in the text runText() finds ($(...), backticks, eval, sh -c).
+// The parser leaves what opens a loop, an if, a case arm, a group or a function body (and in
+// PowerShell an assignment) at the front of the stage that holds its first command: `do gh issue
+// create ...`, `$url = gh ...`. A PowerShell block keeps its commands after an unquoted `{`.
+const LEAD = {
+  [DIALECT.BASH]: /^\s*(?:(?:do|then|else|elif|if|while|until|time|!|\{)\s+|\(+\s*|case\s+\S+\s+in\s+|[^\s()|;&<>$]+\)\s*|[\w-]+\s*\(\)\s*\{\s*)/,
+  [DIALECT.PWSH]: /^\s*(?:\$[\w:]+\s*=\s*|&\s*)/,
+};
+// Every command a call runs: its stages, the commands in loop, if and case bodies, groups and
+// functions, in a script given to sh -c, eval, cmd /c or pwsh -c, and in each $(...) and backtick
+// substitution the shell would run (substitutions() leaves out quoted text and heredoc bodies). A
+// body found in a stage is part of the text already searched for substitutions, so it isn't searched
+// again; each level of nesting reads its text once, so the cost is the command's length times the depth.
 function runStages(ctx) {
-  const dialect = dialectFor(ctx.tool);
   const out = [];
-  const add = (list, depth) => {
-    for (const st of list) {
+  const walk = (text, dialect, depth, list, subs = true) => {
+    for (const st of list ?? stages(text, dialect)) {
       out.push(st);
-      if (depth < 4 && LEAD.test(st.orig)) add(stages(st.orig.replace(LEAD, ''), dialect), depth + 1);
+      if (depth >= 8) continue;
+      const lead = LEAD[dialect].exec(st.orig);
+      if (lead && lead[0].length < st.orig.length) walk(st.orig.slice(lead[0].length), dialect, depth + 1, null, false);
+      const brace = dialect === DIALECT.PWSH ? st.masked.indexOf('{') : -1;
+      if (brace >= 0) walk(st.orig.slice(brace + 1).replace(/\}\s*$/, ''), dialect, depth + 1, null, false);
+      const s = handsScript(st);
+      if (s) walk(s.text, s.dialect, depth + 1);
     }
+    if (subs && depth < 8) for (const t of substitutions(text, dialect)) walk(t, dialect, depth + 1);
   };
-  add(allStages(ctx), 0);
-  for (const t of runText(ctx)) add(stages(t.slice(0, 20000), dialect), 0);
+  walk(String(ctx.command || ''), dialectFor(ctx.tool), 0, ctx.stages);
   return out;
 }
+const ANTIBODY_REPO = /michaelleehobbs\/antibody(?![\w-])/i;
+// gh opening an issue on antibody's repository, by --repo, -R, GH_REPO= or a write to the API path.
+const ghFiles = (st) => {
+  const g = runsAt(st, isGh);
+  if (g < 0 || !ANTIBODY_REPO.test(st.orig)) return false;
+  const [verb, sub] = [st.argv[g + 1], st.argv[g + 2]];
+  if (verb === 'issue') return sub === 'create' || sub === 'new';
+  return verb === 'api' && /repos\/michaelleehobbs\/antibody\/issues(?![\w/-])/i.test(st.orig) && (st.argv.some((w) => /^(?:-[fF]|--field|--raw-field|--input)(?:=|$)/.test(w)) || /(?:-X|--method)[\s=]*post\b/i.test(st.orig));
+};
 // The text names antibody, then `share` and `flag` as an argument of its own, with no command
 // separator between, however the string is put together ('bin/antibody.mjs','share','--on'). Each
 // occurrence of the name is read over a bounded window, so a long command costs linear time.
@@ -311,8 +332,7 @@ export default [
         const i = antibodyAt(st);
         if (i >= 0 && st.argv[i + 1] === 'bug' && st.argv.includes('--submit')) return true;
         // gh straight at antibody's repo, as a way around the bug command.
-        const g = runsAt(st, isGh);
-        return g >= 0 && st.argv[g + 1] === 'issue' && st.argv[g + 2] === 'create' && /michaelleehobbs\/antibody\b/i.test(st.argv.join(' '));
+        return ghFiles(st);
       });
       return files ? { action: 'ask', message: this.message } : null;
     },
@@ -325,11 +345,29 @@ export default [
         'url=$(gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f)', 'echo `gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f`', 'if true; then antibody bug --submit b.md --title x; fi',
         '{ gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f; }', '(gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f)', 'timeout 60 gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f',
         'bash -c "gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f"',
+        'if gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f; then echo ok; fi', 'until gh issue create --repo MichaelLeeHobbs/antibody --title x; do sleep 1; done',
+        'case $k in a) gh issue create --repo MichaelLeeHobbs/antibody --title x;; esac', 'f() { gh issue create --repo MichaelLeeHobbs/antibody --title "$1"; }; f a',
+        'eval "gh issue create --repo MichaelLeeHobbs/antibody --title x"', 'for k in a b; do bash -c "gh issue create --repo MichaelLeeHobbs/antibody --title $k"; done',
+        `cat t | xargs -I{} sh -c 'gh issue create --repo MichaelLeeHobbs/antibody --title "{}"'`, 'timeout 60 bash -c "gh issue create --repo MichaelLeeHobbs/antibody --title x"',
+        'GH_REPO=MichaelLeeHobbs/antibody gh issue create --title x --body-file f', 'winpty gh issue create --repo MichaelLeeHobbs/antibody --title x', 'gh issue new -R MichaelLeeHobbs/antibody --title x',
+        'gh api repos/MichaelLeeHobbs/antibody/issues -f title=x -F body=@f', 'url=$(gh issue create --title "rule misses :)" --repo MichaelLeeHobbs/antibody --body-file f)',
+        `url=$(gh issue create --title x --body "$(printf '1) a')" --repo MichaelLeeHobbs/antibody)`, `${'echo $(date); '.repeat(60)}url=$(gh issue create --repo MichaelLeeHobbs/antibody --title x)`,
+        'echo "$(gh issue create --repo MichaelLeeHobbs/antibody --title x)"',
+        { tool: 'PowerShell', command: 'foreach ($t in $titles) { gh issue create --repo MichaelLeeHobbs/antibody --title $t }' },
+        { tool: 'PowerShell', command: '$titles | ForEach-Object { gh issue create --repo MichaelLeeHobbs/antibody --title $_ }' },
+        { tool: 'PowerShell', command: '$url = gh issue create --repo MichaelLeeHobbs/antibody --title x' }, { tool: 'PowerShell', command: '$url = $(gh issue create --repo MichaelLeeHobbs/antibody --title x)' },
+        { tool: 'PowerShell', command: 'Invoke-Expression "gh issue create --repo MichaelLeeHobbs/antibody --title x"' }, { tool: 'PowerShell', command: 'cmd /c "gh issue create --repo MichaelLeeHobbs/antibody --title x"' },
       ],
       pass: [
         'antibody bug --out /tmp/b.md', 'antibody bug --event e123abc456', 'gh issue create --repo someone/else --title x', 'gh issue list --repo MichaelLeeHobbs/antibody',
         'for k in 1 2; do gh issue view $k --repo MichaelLeeHobbs/antibody; done', 'n=$(gh issue list --repo MichaelLeeHobbs/antibody --json number)', 'if true; then gh issue create --repo someone/else --title x; fi',
         'git commit -m "gh issue create --repo MichaelLeeHobbs/antibody"', 'echo "for k in a; do gh issue create --repo MichaelLeeHobbs/antibody; done"',
+        // Text that only mentions it: single quotes, heredoc bodies and comments are never run.
+        `echo 'url=$(gh issue create --repo MichaelLeeHobbs/antibody --title x)'`, `grep -n '$(gh issue create --repo MichaelLeeHobbs/antibody' notes.md`,
+        `git commit -m "$(cat <<'EOF'\nfix(core): catch \`for k in a; do url=$(gh issue create --repo MichaelLeeHobbs/antibody); done\` (#98)\nEOF\n)"`,
+        `cat <<'EOF' > notes.md\nurl=$(gh issue create --repo MichaelLeeHobbs/antibody --title x)\nEOF`, `printf '%s\\n' '\`gh issue create -R MichaelLeeHobbs/antibody\`' >> CHANGELOG.md`,
+        'ls # then gh issue create --repo MichaelLeeHobbs/antibody', 'gh issue create --repo MichaelLeeHobbs/antibody-tools --title x', 'gh api repos/MichaelLeeHobbs/antibody/issues --jq ".[].title"',
+        { tool: 'PowerShell', command: `Write-Host '$(gh issue create --repo MichaelLeeHobbs/antibody --title x)'` },
       ],
     },
   },
