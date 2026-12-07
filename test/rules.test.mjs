@@ -447,3 +447,24 @@ test('a case\'s input.command reaches the rule: a rule on an MCP tool\'s command
   assert.equal(start('ls'), null);
   t.done();
 });
+
+test('a rule file written by hand is checked as rule add checks it: antibody test fails it, doctor warns', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  mkdirSync(join(t.env.ANTIBODY_HOME, 'rules'), { recursive: true });
+  writeFileSync(join(t.env.ANTIBODY_HOME, 'rules', 'hand.json'), JSON.stringify([
+    { id: 'hand.typo', match: { nmae: '^rm$' }, message: 'm', cases: { fire: [{ command: 'rm -rf x' }], pass: [] } },
+    { id: 'hand.tools', tools: [], action: 'warn', message: 'm' },
+    { id: 'hand.ok', match: { name: '^rm$' }, message: 'm', cases: { fire: [{ command: 'rm x' }], pass: [{ command: 'ls' }] } },
+  ]));
+  const test = cli(t.env, 'test');
+  assert.equal(test.code, 1, test.out);
+  assert.match(test.out, /^FAIL  hand\.typo  unknown match key "nmae"/m);
+  assert.match(test.out, /^FAIL  hand\.tools  "tools" is empty/m);
+  assert.match(test.out, /^ok    hand\.ok /m);
+  assert.match(test.out, /, 2 failing$/m);
+  const doc = cli(t.env, 'doctor');
+  assert.equal(doc.code, 0, 'a rule as written is a warning in doctor, so the review that can fix it still runs');
+  assert.match(doc.out, /^WARN  rule hand\.typo in rules\/hand\.json: unknown match key "nmae"/m);
+  t.done();
+});

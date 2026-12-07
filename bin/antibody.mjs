@@ -285,6 +285,9 @@ async function main() {
       ok(`${rules.length} rules loaded (packs: ${config().packs.join(', ')})`);
       const failing = rules.map((r) => [r, testRule(r)]).filter(([, f]) => f.length);
       failing.length ? failing.forEach(([r, f]) => bad(`rule ${r.id}: ${f.length} case(s) fail; run: ${CLI} test`)) : ok('every rule passes its own cases');
+      // A WARN, not a FAIL: the review runs doctor first and stops on a failure, and the review is
+      // what would fix the rule.
+      for (const r of rules.filter((x) => x.source === 'local')) for (const w of vet(r)) say(`WARN  rule ${r.id} in rules/${r.file}: ${w}; fix the file (antibody test fails it until then)`);
       const untested = rules.filter((r) => !(r.cases?.fire || []).length);
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
       const settings = join(claudeDir(), 'settings.json');
@@ -642,6 +645,15 @@ async function main() {
       let bad = errors.length;
       errors.forEach((e) => say(`FAIL  load: ${e}`));
       for (const r of rules) {
+        // A rule file written by hand or by `apply` never went through `rule add`'s check, and a key
+        // compile() ignores leaves the rule matching more than its author meant. It fails here, so
+        // `apply` rolls back a proposal that brings one in (decided on #47); doctor only warns.
+        const wrong = r.source === 'local' ? vet(r) : [];
+        if (wrong.length) {
+          bad++;
+          for (const w of wrong) say(`FAIL  ${r.id}  ${w}`);
+          continue;
+        }
         const f = testRule(r);
         if (f.length) bad++;
         say(`${f.length ? 'FAIL' : 'ok  '}  ${r.id}  (${(r.cases?.fire || []).length} fire, ${(r.cases?.pass || []).length} pass)`);

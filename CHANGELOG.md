@@ -56,8 +56,9 @@ Claude Code notices an update only when the version changes, so every release bu
   - **The log keeps the count, not the paths.** The failure's `said` event carries `suggested`, and `antibody friction` prints how many failures were given candidates and how many candidates. It also counts how many of those a recovery followed, but a `recovery` event is logged only for shell calls, so whenever there is anything to count the line says that this can't be measured for Read, Grep and Glob yet.
   - **A failed shell call is still logged and answered when the state folder can't be written.** With a file where `state` should be, the call marker and the recovery watch are skipped (no run time in the log, no recovery prompt); the failure's log entry and its known fix used to be lost.
   - The error wording was checked against one install's log, where it matched every missing-path error. Windows' own wording ("The system cannot find the path specified") is not matched and was not in that log. Not yet seen in a real session: the new line itself.
+- **A rule file written by hand is checked like one from `rule add`** ([#47](https://github.com/MichaelLeeHobbs/antibody/issues/47)). `rule add` and `guard port` refuse an unknown match key, scope key or action and a wrong-shaped `match`, `tools` or `scope.agent`, but a file written by hand or by `antibody apply` was loaded as it was: an unknown match key was ignored, so the rule matched more than its author meant, and a rule with an empty `tools` list and no cases read `ok`. Now `antibody test` fails such a rule and names each problem, so `apply` rolls back a proposal that brings one in (a rule that was already wrong counts before and after, so it never rolls back an unrelated proposal). `antibody doctor` names it as a warning, not a failure, so the review it would stop is the one that can fix the file. The rule still loads and acts as before: dropping it would switch off a deny without a word.
 
-By hand: nothing.
+By hand: run `antibody test`. If it now fails a rule of yours, fix the file it names.
 
 ## 0.10.0 (2026-12-03)
 
