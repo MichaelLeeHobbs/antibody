@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // antibody's command line. Run with no arguments for the list of commands.
-import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, pluginDisabled } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
@@ -14,7 +15,7 @@ import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } fro
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
-import { CHANGED, NOT_DRAFT, POSTING, SENT, THANKS, WRITTEN, parseDraft, recordSent, rescrubbed, reportTitle, shareDraft } from '../lib/share.mjs';
+import { CHANGED, NEEDS_AS, NOT_DRAFT, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, recordSent, rescrubbed, reportTitle, sendCommand, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -25,6 +26,8 @@ const opt = (name, dflt = null) => {
   const i = args.indexOf(name);
   if (i < 0) return dflt;
   const v = args[i + 1];
+  // A flag given last, with no value, would read as absent and the command would do something else.
+  if (v === undefined) fail(`${name} needs a value. antibody help lists every command and its options.`);
   args.splice(i, 2);
   return v;
 };
@@ -405,13 +408,17 @@ async function main() {
 
     case 'share': {
       if (args.includes('--submit')) {
-        const file = opt('--submit') || fail('Usage: share --submit <file>');
+        const file = opt('--submit');
+        const as = opt('--as');
         let raw;
         try { raw = readFileSync(file, 'utf8'); } catch { fail(NOT_DRAFT(file)); }
-        const d = parseDraft(raw) || fail(NOT_DRAFT(file));
+        const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+        const { rules } = await loadRules();
+        const d = parseDraft(text, { shipped: new Set(rules.filter((r) => r.source === 'pack').map((r) => r.id)), packs: shippedPacks() }) || fail(NOT_DRAFT(file));
+        if (!spansClosed(d.before) || !spansClosed(d.after)) fail(SPAN_OPEN(file));
         // What the person read is what posts: a draft the scrub would change is written back and not sent.
         const clean = rescrubbed(d);
-        if (clean !== raw) {
+        if (clean !== text) {
           writeFileSync(file, clean);
           fail(CHANGED(file));
         }
@@ -420,9 +427,21 @@ async function main() {
         const who = gh('api', 'user', '--jq', '.login');
         const login = (who.stdout || '').trim();
         if (who.status !== 0 || !login) fail(`gh couldn't say which GitHub account would post: ${(who.stderr || who.stdout || '').trim()}\n${manual}`);
-        const title = reportTitle(d.from, d.to);
+        // The account is in the command the person approves, so the prompt shows who will post.
+        if (!as) fail(NEEDS_AS(login, sendCommand(file, login)));
+        if (as.toLowerCase() !== login.toLowerCase()) fail(WRONG_AS(login, as));
+        const title = reportTitle(d.from, d.to, d.version);
         say(POSTING(login, title));
-        const r = gh('issue', 'create', '--repo', REPO, '--title', title, '--body-file', file);
+        // The bytes checked above are the bytes posted, from a copy the file's later edits can't reach.
+        const tmp = mkdtempSync(join(tmpdir(), 'antibody-share-'));
+        let r;
+        try {
+          const body = join(tmp, 'report.md');
+          writeFileSync(body, text);
+          r = gh('issue', 'create', '--repo', REPO, '--title', title, '--body-file', body);
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
         if (r.status !== 0) fail(`gh issue create failed: ${(r.stderr || r.stdout).trim()}\n${manual}`);
         const url = r.stdout.trim();
         recordSent(url);
@@ -528,7 +547,7 @@ async function main() {
         if (wasActive) rmSync(join(paths().issues, `${i.id}.md`), { force: true });
         // Local data rules and local guards both can name an issue; shipped packs never do.
         const { rules: local } = await loadRules({ packs: [] });
-        const named = local.filter((r) => r.issue === i.id && r.state !== 'retired').map((r) => r.id);
+        const named = local.filter((r) => r.issue === i.id && r.state !== 'retired' && !r.person).map((r) => r.id);
         if (project) for (const id of named) saveRuleState(id, 'retired');
         say(`${i.id} archived${project ? ' as a project defect' : ''}; its matcher is cleared`);
         if (named.length) say(project ? `retired its rules: ${named.join(', ')}` : `rules still naming it: ${named.join(', ')} (retire them if they no longer apply)`);
@@ -580,6 +599,8 @@ async function main() {
       const id = args[0] || fail('Name the rule.');
       const { rules } = await loadRules();
       const r = rules.find((x) => x.id === id) || fail(`No rule ${id}`);
+      // A local person rule starts in shadow like any other, so it may still be promoted into effect.
+      if (r.person && (r.source === 'pack' || state !== 'enforce')) fail(`${id} is a rule only the person answers ("person": true), so it stays as it is: a session that could switch it off could act for them.`);
       if (state === 'enforce') {
         const f = testRule(r);
         if (f.length) fail(`${id} fails its own cases; fix them before promoting:\n${JSON.stringify(f, null, 2)}`);

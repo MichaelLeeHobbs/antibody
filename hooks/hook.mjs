@@ -297,11 +297,11 @@ async function pre(input) {
   // no command to reshape and no file to edit.
   const shell = SHELLS.has(tool);
   const exact = shell || WRITERS.has(tool) ? 'the exact change (the full command, or the file and the edit)' : 'the exact call (the tool and its input)';
-  if (forPerson && ctx.command) {
-    // In their own terminal the bare `antibody` isn't on PATH, so the command they get names the CLI.
+  if (forPerson?.forPerson) {
+    // The rule builds the command from what it matched; the session's own text never goes to the person.
     const { PERSON_DENY } = await import('../lib/share.mjs');
     hso.permissionDecision = 'deny';
-    hso.permissionDecisionReason = `antibody [${forPerson.rule.id}] ${forPerson.message} ${PERSON_DENY(ctx.command.replace(/^(\s*)antibody(?=\s|$)/, (_, lead) => lead + CLI))}`;
+    hso.permissionDecisionReason = `antibody [${forPerson.rule.id}] ${forPerson.message} ${PERSON_DENY(forPerson.forPerson)}`;
   } else if (noPerson) {
     hso.permissionDecision = 'deny';
     hso.permissionDecisionReason =
