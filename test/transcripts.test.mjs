@@ -65,10 +65,42 @@ test('the report holds back a shadow rule whose transcript hits mostly ran fine,
   h.done();
 });
 
+test('each call counts once; a hang is a failure; workflow agents, subagent scope and the window are honoured', () => {
+  const h = tempHome();
+  const proj = join(h.env.CLAUDE_CONFIG_DIR, 'projects', 'C--repo');
+  const wf = join(proj, 's1', 'subagents', 'workflows', 'wf_1');
+  mkdirSync(wf, { recursive: true });
+  const old = JSON.stringify({ type: 'assistant', timestamp: '2020-01-01T00:00:00Z', cwd: '/repo', message: { content: [{ type: 'tool_use', id: 'old', name: 'Bash', input: { command: 'twg push --force old' } }] } });
+  const hang = JSON.stringify({ type: 'user', toolUseResult: { stdout: '', backgroundTaskId: 'b1', timedOutAfterMs: 600000 }, message: { content: [{ type: 'tool_result', tool_use_id: 'h1', is_error: false, content: 'moved to the background' }] } });
+  const sub = (id, command) => JSON.stringify({ type: 'assistant', agentId: 'a7', cwd: '/repo', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: { command } }] } });
+  // The same call twice in one file, as a resumed session writes it.
+  writeFileSync(join(proj, 's1.jsonl'), [use('t1', 'twg push --force'), result('t1', 'ok'), use('t1', 'twg push --force'), result('t1', 'ok'), old, result('old', 'ok'), use('h1', 'twg push --force h'), hang].join('\n') + '\n');
+  writeFileSync(join(wf, 'agent-x.jsonl'), [sub('w1', 'twg push --force w'), result('w1', 'ok')].join('\n') + '\n');
+  const c = shellCalls({ dir: join(h.env.CLAUDE_CONFIG_DIR, 'projects') });
+  assert.deepEqual(c.calls.map((x) => [x.command, x.outcome, x.agentId]).sort(), [['twg push --force', 'ok', ''], ['twg push --force h', 'failed', ''], ['twg push --force w', 'ok', 'a7']].sort());
+  const mainOnly = compile({ ...twgForce, scope: { agent: 'main' } });
+  assert.equal(replayRule(mainOnly, c.calls).ok.length, 1, 'the subagent call is not the main session\'s');
+  h.done();
+});
+
+test('the report redacts a command it prints from the transcripts', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const tok = 'ghp_' + 'a'.repeat(36);
+  seed(h, { main: [1, 2, 3].flatMap((n) => [use(`o${n}`, `twg push --force --token ${tok}`), result(`o${n}`, 'pushed')]) });
+  addRule(h, twgForce, { promote: false });
+  for (const s of ['s1', 's2', 's3']) writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: `e${s}`, ts: new Date().toISOString(), kind: 'shadow', rule: 'twg.force', tool: 'Bash', command: 'twg push --force', session_id: s }) + '\n', { flag: 'a' });
+  const rep = cli(h.env, 'report', '--days', '7').out;
+  assert.match(rep, /ran fine: .*\[REDACTED\]/);
+  assert.doesNotMatch(rep, new RegExp(tok));
+  h.done();
+});
+
 test('with no transcripts the report says so and judges on hit counts alone', () => {
   const h = tempHome();
   cli(h.env, 'init');
   addRule(h, twgForce, { promote: false });
+  for (const s of ['s1', 's2', 's3']) writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: `e${s}`, ts: new Date().toISOString(), kind: 'shadow', rule: 'twg.force', tool: 'Bash', command: 'twg push --force', session_id: s }) + '\n', { flag: 'a' });
   const rep = cli(h.env, 'report', '--days', '7').out;
   assert.match(rep, /transcripts: none readable, so it is judged on its hit counts alone/);
   h.done();

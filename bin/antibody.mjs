@@ -696,7 +696,7 @@ async function main() {
           // rewrite was enforced its hits show how the rewritten command did.
           const rewritten = r.state === 'enforce' && r.action === 'rewrite';
           say(`- ${r.id} [${r.state} ${r.action}] ${h.ok.length + h.failed.length + h.unjudged.length} hits: ${h.ok.length} ran fine, ${h.failed.length} failed, ${h.unjudged.length} not judged${rewritten ? ' (enforced: these ran as rewritten)' : held ? '  MOSTLY RAN FINE' : ''}`);
-          for (const k of h.ok.slice(-3)) say(`  ran fine: ${JSON.stringify(k.command).slice(0, 160)}`);
+          for (const k of h.ok.slice(-3)) say(`  ran fine: ${JSON.stringify(redact(k.command)).slice(0, 160)}`);
         }
         return;
       }
@@ -992,10 +992,11 @@ function report(n, { rules, errors }) {
     const sess = new Set(ev.map((e) => e.session_id)).size;
     const disputed = ev.flatMap((e) => notesOn(e.id)).filter(isFix);
     let line = `- ${r.id} [${r.state} ${r.action}] ${ev.length} hits in ${sess} sessions`;
-    const replayed = r.state === 'shadow' && judged(r) ? replayRule(r, transcripts().calls) : null;
+    const counted = ev.length >= gate.minHits && sess >= gate.minSessions && !disputed.length;
+    // Only a rule the counts would mark ready is replayed: the scan reads every session of the window.
+    const replayed = r.state === 'shadow' && counted && judged(r) ? replayRule(r, transcripts().calls) : null;
     const held = replayed && holdsBack(replayed, gate);
     if (r.state === 'shadow') {
-      const counted = ev.length >= gate.minHits && sess >= gate.minSessions && !disputed.length;
       line += counted && !held ? ' -> ready to promote (check the hits below are real)' : counted ? ' (held back: most of its calls in the transcripts ran fine)' : ` (promotion needs ${gate.minHits} hits in ${gate.minSessions} sessions, none disputed)`;
     }
     p(line);
@@ -1005,7 +1006,8 @@ function report(n, { rules, errors }) {
         ? `  transcripts, last ${gate.replayDays} days: ${replayed.ok.length + replayed.failed.length + replayed.unjudged.length} of ${c.calls.length} shell calls hit: ${replayed.ok.length} ran fine, ${replayed.failed.length} failed, ${replayed.unjudged.length} refused or broke (not judged)${held === null ? `; too few judged to hold it back (needs ${gate.minHits})` : ''}`
         : '  transcripts: none readable, so it is judged on its hit counts alone');
       if (held) p(`  A rule about a convention (the call works but is wrong here) can't pass this; promote it by hand only if that is what it is.`);
-      for (const k of replayed.ok.slice(-3)) p(`  ran fine: ${JSON.stringify(k.command).slice(0, 160)}`);
+      // A transcript is not redacted as the event log is, and the review copies this report.
+      for (const k of replayed.ok.slice(-3)) p(`  ran fine: ${JSON.stringify(redact(k.command)).slice(0, 160)}`);
     }
     for (const d of disputed.slice(0, 3)) p(`  disputed: ${d.text}`);
     if (r.state === 'shadow') for (const e of ev.slice(-3)) p(`  hit: ${callText(e)}`);
