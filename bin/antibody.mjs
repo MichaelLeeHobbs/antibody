@@ -71,9 +71,10 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         worked here over the last N days (default 7), the rules it
                                         used most, the problems your sessions ran into, and what in
                                         antibody isn't working. It names your local rules and issues
-  share --submit <file>                 send the draft as a public issue on antibody's repository
-                                        from your GitHub account, with gh. Only the person runs this:
-                                        a session that can't ask them is refused
+  share --submit <file> --as <login>    send the draft as a public issue on antibody's repository
+                                        from your GitHub account, with gh; <login> must be the account
+                                        gh is signed in as. Only the person runs this: a session that
+                                        can't ask them is refused
   note [<event id> | --rule <rule id>] [--type fix|test|intended] <text...>
                                         answer a failure, stall or block: what fixed (or caused) it
                                         (fix, the default), or that it was a test, lint or typecheck
