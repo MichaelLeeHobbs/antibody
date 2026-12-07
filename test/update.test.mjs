@@ -385,6 +385,28 @@ test('a state/share.json that can\'t be read asks nothing: not the question, and
   on.h.done();
 });
 
+test('a session started in the data folder (the scheduled review) never uses up the question or a showing of the weekly ask', () => {
+  const r = reports({ state: null });
+  r.log(...week);
+  const home = r.env.ANTIBODY_HOME;
+  const file = join(home, 'state', 'share.json');
+  const inside = [home, join(home, 'reviews'), home.replace(/\\/g, '/') + '/'];
+  if (process.platform === 'win32') inside.push(home.toUpperCase());
+  for (const cwd of inside) {
+    assert.equal(said(r.env, { cwd }), '', cwd);
+    assert.equal(existsSync(file), false, `nothing recorded for ${cwd}`);
+  }
+  assert.equal(said(r.env, { cwd: `${home}-other` }), QUESTION, 'a folder that only starts with its name is elsewhere');
+  r.h.done();
+  const on = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
+  on.log(...week);
+  const before = readFileSync(join(on.env.ANTIBODY_HOME, 'state', 'share.json'), 'utf8');
+  assert.equal(said(on.env, { cwd: on.env.ANTIBODY_HOME }), '');
+  assert.equal(readFileSync(join(on.env.ANTIBODY_HOME, 'state', 'share.json'), 'utf8'), before, 'state/share.json unchanged');
+  assert.equal(said(on.env), WEEKLY_ASK, 'the next start elsewhere');
+  on.h.done();
+});
+
 test('an existing install hears the question in one session start and never again, answered or not', () => {
   for (const answer of [null, '--off', '--on']) {
     const r = reports({ state: null });

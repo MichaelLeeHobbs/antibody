@@ -1,16 +1,10 @@
 // The core pack: always on. It protects antibody itself and catches commands that hang.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, norm, paths } from '../../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, norm, paths, under } from '../../lib/config.mjs';
 import { DIALECT, flagValue, hasFlag, stages } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
 import { ON_COMMAND, ON_RULE, SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
-
-const under = (p, dir) => {
-  const a = norm(p);
-  const b = norm(dir).replace(/\/$/, '');
-  return a === b || a.startsWith(b + '/');
-};
 const home = () => norm(claudeDir());
 // Commands that run the command named after them, so `timeout 60 antibody ...` is still antibody.
 const WRAPPERS = new Set(['node', 'bun', 'deno', 'npx', 'pnpx', 'env', 'command', 'exec', 'builtin', 'timeout', 'nohup', 'nice', 'time', 'xargs', 'sudo', 'stdbuf', 'setsid', 'start-process', 'call']);
