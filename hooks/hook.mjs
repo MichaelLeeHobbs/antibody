@@ -11,7 +11,12 @@ import { PLUGIN_ROOT, config, ensureDir, inside, lastReview, learnedText, paths 
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
-const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+// Claude Code puts the plugin's bin/ on PATH for the Bash tool, so prompts say the short name (each
+// one is said in every session that hits it, and the full path was ~90 characters of it). Whether
+// PowerShell gets it depends on the version, and its shim drops a double quote inside a note, so a
+// PowerShell call is told the full form.
+const FULL_CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+const cliFor = (tool) => (tool === 'PowerShell' ? FULL_CLI : 'antibody');
 
 const out = (o) => process.stdout.write(JSON.stringify(o));
 // An id as one plain file or folder name. A name of dots alone (".", "..") would be the folder
@@ -179,7 +184,7 @@ try {
 const [
   { spawn },
   { createHash },
-  { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead },
+  { append, autoClass, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead },
   { evaluate, loadRules, makeContext, namedInput, toolIndex },
   { findMatches, listIssues },
   { dialectFor, stages },
@@ -193,6 +198,11 @@ const callId = (input) => safe(input.tool_use_id || createHash('sha1').update(JS
 // watch and the Stop check are kept per agent: a parent is never asked about calls it didn't make.
 const who = (input) => safe(input.session_id) + (input.agent_id ? `-${safe(input.agent_id)}` : '');
 const callFile = (input) => stateFile('calls', `${safe(input.session_id)}-${callId(input)}.json`);
+// An agent's hint marker folder: its readable name and a hash of the ids as given, since safe() can
+// make two agents' names one (session S with agent a-b and session S-a with agent b, ids alike in
+// their first 80 characters, ids that differ only by case on Windows). A compaction clears the main
+// session's folder by the same name.
+const hintFolder = (session, agent) => `${safe(session)}${agent ? `-${safe(agent)}` : ''}-${createHash('sha1').update(JSON.stringify([String(session ?? ''), String(agent ?? '')])).digest('hex').slice(0, 8)}`;
 
 // Every event says where it came from: the session, the subagent and its type, and the call. A field
 // the hook input lacks is left out, so `call` is always the hook's own tool_use_id (never callId()'s
@@ -220,18 +230,24 @@ function startedAt(input) {
   }
 }
 
-// Old markers are swept now and then: those of calls that never reported back, the hint markers of
-// agents that are long gone (a folder's time is that of its newest marker), and the day markers of
-// recorded crashes.
+// Old markers are swept now and then, each folder after the age its markers stop mattering at. A
+// marker's time is when it was last written (a hint folder's, that of its newest marker). Plans and
+// Stop checks outlive a pause, since a session can be resumed; a background task's marker gives a
+// stall its command and run time; errors holds the day markers of recorded crashes. Snapshots are
+// the review's, and files at the top of state (the tools index, the review and update checks) are
+// each one file, so neither is swept. A folder added here later must be listed to be swept.
+const SWEEP_DAYS = { calls: 2, hints: 2, sessions: 2, errors: 2, bg: 7, plans: 14, stop: 14 };
 function sweep() {
   if (Math.random() > 0.05) return;
-  const old = Date.now() - 2 * 864e5;
-  for (const sub of ['calls', 'hints', 'errors']) {
+  for (const [sub, days] of Object.entries(SWEEP_DAYS)) {
+    const old = Date.now() - days * 864e5;
     try {
       const dir = join(paths().state, sub);
       for (const f of readdirSync(dir)) {
-        const p = join(dir, f);
-        if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        try {
+          const p = join(dir, f);
+          if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        } catch {}
       }
     } catch {}
   }
@@ -247,7 +263,7 @@ function sweep() {
 function firstUse(input, rule, shadow) {
   try {
     const name = `${safe(rule.id)}-${createHash('sha1').update(String(rule.id)).digest('hex').slice(0, 8)}`;
-    closeSync(openSync(stateFile('hints', who(input), name + (shadow ? '~shadow' : '')), 'wx'));
+    closeSync(openSync(stateFile('hints', hintFolder(input.session_id, input.agent_id), name + (shadow ? '~shadow' : '')), 'wx'));
     return true;
   } catch {
     return false;
@@ -314,17 +330,17 @@ async function pre(input) {
     hso.permissionDecisionReason =
       `antibody ${res.reason}` +
       (res.decision === 'deny'
-        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
+        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${cliFor(tool)} note "<why the rule is wrong>"`
         : '');
   }
   // Only a shell command is rewritten: no other tool's input is ever changed.
   const rewritten = shell && res.command && hso.permissionDecision !== 'deny';
   if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
-  const notes = [...res.notes];
-  if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
-  if (notes.length) hso.additionalContext = notes.join('\n');
+  const told = [...(rewritten ? res.rewrites : []), ...res.notes];
+  if (told.length) hso.additionalContext = told.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
-  tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
+  // `rewrite` only when a rewrite said something: T6 counts these, and a quiet one says nothing.
+  tell(input, hso.permissionDecision || (rewritten && res.rewrites.length ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
   // Hints come last, when everything above is settled, so a hint can never cost a refusal, an ask or
   // a rewrite. A refused call carries none and marks none: its text might not be shown, and the hint
   // would be spent. It comes with the agent's next matching call. A shadow hint is only logged, once
@@ -346,10 +362,10 @@ async function pre(input) {
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });
 }
 
-function remember(input, ev, known) {
+function remember(input, ev, known, auto) {
   // Watch the next few calls in this session for the one that worked. ev is the redacted copy. A
   // watch that can't be written costs the recovery prompt, never what the failure hands back.
-  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow })); } catch {}
+  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, auto, left: config().recoveryWindow })); } catch {}
 }
 
 const isNote = (line) => line.includes('"kind":"note"');
@@ -357,6 +373,9 @@ const answered = (ids) => {
   const notes = notesByTarget(readEvents({ keep: (l) => isNote(l) || (l.includes('"kind":"recovery"') && ids.some((id) => l.includes(id))) }));
   return ids.some((id) => notes.has(id));
 };
+
+// commandHead() falls back to the tool's name when no stage names a command (`FOO=1`, a comment).
+const named = (tool, command) => SHELLS.has(tool) && typeof command === 'string' && commandHead(tool, command) !== tool;
 
 const ANSWER_TYPES = 'If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
 const oneLine = (s, n = 120) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -372,11 +391,21 @@ function failure(input) {
   // The person pressed stop: a long-running shell call that gets stopped is usually a stall. It still
   // goes through recall, so an issue with when.kind "interrupt" hands back its fix.
   const interrupt = Boolean(input.is_interrupt);
-  const kind = interrupt ? 'interrupt' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
-  const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text) });
+  // A runner that reported findings, or a probe of a path that isn't there: logged in full (issues
+  // and the review still see it), asked about nowhere. A note can still reclassify it. A runner whose
+  // findings say a test "timed out" ran to its summary, so it is no call that timed out.
+  const cls = interrupt ? null : autoClass(tool, command, text);
+  const kind = interrupt ? 'interrupt' : cls === 'test' ? 'failure' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
+  const auto = kind === 'failure' ? cls || undefined : undefined;
+  const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text), auto });
   if (kind === 'noise') return;
   const hits = findMatches(ev);
-  if (!interrupt) remember(input, ev, hits.length > 0);
+  // A recovery is a later shell call that runs the same command, so only a shell call with a command
+  // name is watched. The watch is one per agent: a failed Read armed it with no command, ended the
+  // watch on an earlier shell failure, and a later `FOO=1` read as its fix (#47). The after-call hook
+  // doesn't run on Read, Grep or Glob, so they get no recovery (decided on #47).
+  if (!interrupt && named(tool, command)) remember(input, ev, hits.length > 0, auto);
+  if (auto && !hits.length) return;
   const lines = [];
   for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${i.fix || 'no fix recorded yet; see the issue file.'}`);
   // A path that isn't there: no rule can stop a wrong guess, so the tracked files or folders of that
@@ -387,8 +416,8 @@ function failure(input) {
   if (found.length) lines.push(`Tracked files with that name: ${found.join(', ')}`);
   lines.push(
     hits.length
-      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${CLI} note ${ev.id} "<what did work>"`
-      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${CLI} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
+      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${cliFor(tool)} note ${ev.id} "<what did work>"`
+      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${cliFor(tool)} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
   );
   if (kind === 'timeout') lines.unshift('This call timed out. If it was waiting for input (a command with no file operand reads stdin), name the file or add `< /dev/null`.');
   out({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: tell(input, hits.length ? 'recall' : 'failure', lines.join('\n'), { about: ev.id, suggested: found.length || undefined }) } });
@@ -466,26 +495,32 @@ async function post(input) {
     const started = startedAt(input);
     const ranMs = started ? Date.now() - started : null;
     if (ranMs && ranMs > config().slowMs && !ti.run_in_background) log(input, { kind: 'slow', cwd: input.cwd, tool, command: ti.command, ranMs, signature: signature(tool, ti.command, 'slow') });
-    if (ti.run_in_background) {
-      const resp = typeof input.tool_response === 'string' ? input.tool_response : JSON.stringify(input.tool_response ?? '');
-      const id = resp.match(BG_ID)?.[1];
-      if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
-    }
+    // A task in the background: one Claude asked for, or a call Claude Code moved there (it ran past
+    // its timeout, or the person sent it there), whose result carries the task's id with no
+    // run_in_background. Until 2026-12, only the first kind was recorded, so a stop of the second
+    // logged no command, though it held most of the real hangs. Only the structured field is read
+    // for a moved call: any command's output can say "ID: x".
+    const r = input.tool_response;
+    const bgId = r && typeof r === 'object' && typeof r.backgroundTaskId === 'string' ? r.backgroundTaskId : null;
+    const id = bgId || (ti.run_in_background ? (typeof r === 'string' ? r : JSON.stringify(r ?? '')).match(BG_ID)?.[1] : null);
+    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', tool, command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
       const head = (c) => commandHead(tool, c).split(' ')[0];
       // m.command was redacted when saved; compare like with like.
       const now = redact(ti.command);
-      if (head(now) === head(m.command) && now !== m.command) {
+      // A watch written before only named shell calls armed one may hold no command.
+      if (named(tool, now) && named(tool, m.command) && head(now) === head(m.command) && now !== m.command) {
         log(input, { kind: 'recovery', cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
         // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.
-        if (!m.known && !answered([m.event])) {
+        // A failure classed as test or intended was never asked about, so neither is its fix.
+        if (!m.known && !m.auto && !answered([m.event])) {
           context.push(tell(
             input,
             'recovery',
-            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${CLI} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
+            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${cliFor(tool)} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
             { about: m.event },
           ));
         }
@@ -498,12 +533,16 @@ async function post(input) {
     const bgf = id ? join(paths().state, 'bg', `${safe(id)}.json`) : null;
     const bg = bgf ? readJson(bgf) : null;
     if (bgf) try { rmSync(bgf, { force: true }); } catch {}
-    const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, signature: signature('Bash', bg?.command, 'stall') });
-    context.push(tell(
+    // Stopping a task Claude started in the background on purpose was answered `intended` 78 times in
+    // 81 up to 2026-12-06, long or short, so it is logged as that and asks nothing. A record from
+    // before `how` existed was always one of these. A task moved there, or one with no record, asks.
+    const asked = bg && (bg.how || 'asked') === 'asked';
+    const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, how: bg?.how, signature: signature('Bash', bg?.command, 'stall'), auto: asked ? 'intended' : undefined });
+    if (!asked) context.push(tell(
       input,
       'stall',
       `antibody logged this stop as a possible stall (event ${ev.id}${bg ? `: \`${String(bg.command).slice(0, 120)}\`` : ''}). ` +
-        `If the task hung or misbehaved, record why in one line: ${CLI} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${CLI} note ${ev.id} --type intended "<why you stopped it>"`,
+        `If the task hung or misbehaved, record why in one line: ${cliFor(bg?.tool)} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${cliFor(bg?.tool)} note ${ev.id} --type intended "<why you stopped it>"`,
       { about: ev.id },
     ));
   }
@@ -539,14 +578,19 @@ function stop(input) {
   const shown = new Set(s.shown || []);
   let issues;
   const known = (e) => findMatches(e, (issues ??= listIssues({ archived: true }))).length > 0;
-  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
+  // A failure a later call recovered from was asked about then, by the recovery prompt; one forced turn
+  // more for it is the cost item 8 of #30 cut. Only a failure nobody has asked about blocks.
+  const recovered = new Set(evs.filter((e) => e.kind === 'recovery').map((e) => e.after));
+  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && !e.auto && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !recovered.has(e.id) && !known(e));
   writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
   if (!open.length) return;
-  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 100)}\`\n  ${CLI} note ${e.id} "<the fix>"`);
+  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 80)}\``);
   if (open.length > STOP_LIST) lines.push(`- and ${open.length - STOP_LIST} more (antibody report lists them)`);
+  // One PowerShell call in the list and the full form, which works in either shell, is the safe one.
+  const cli = cliFor(open.some((e) => e.tool === 'PowerShell') ? 'PowerShell' : 'Bash');
   const reason =
-    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet. Answer each in one line before you finish: the fix, or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected).\n` +
-    `${lines.join('\n')}\nantibody asks once: it won't stop you again for these.`;
+    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet:\n` +
+    `${lines.join('\n')}\nAnswer each in one line before you finish: ${cli} note <id> "<the fix>", or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected). antibody asks once.`;
   // A Stop block forces one more turn, so each one is logged with the events it asked about.
   out({ decision: 'block', reason: tell(input, 'stop', reason, { events: open.map((e) => e.id) }) });
 }
@@ -578,7 +622,7 @@ async function sessionStart(input) {
   // so the session's hints must come again: its own markers go (a subagent's context is not the one
   // that changed, so its markers stay). Nothing else happens at such a start.
   if (input.source === 'compact' || input.source === 'clear') {
-    if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', safe(input.session_id)), { recursive: true, force: true }); } catch {}
+    if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', hintFolder(input.session_id)), { recursive: true, force: true }); } catch {}
     return;
   }
   // Each notice is a part, named, so `antibody friction` can count a part's characters out of the one

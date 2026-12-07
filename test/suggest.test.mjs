@@ -159,7 +159,7 @@ test('a network path on Windows is not looked at, and a tracked name with a line
     assert.deepEqual(ask(unc, 'win32'), [], unc);
     assert.equal(probes, 0, unc);
   }
-  ask('//server/share/widget.js', 'linux');
+  ask(`/${TOP}/widget.js`, 'linux');
   assert.ok(probes > 0, 'elsewhere two slashes start an ordinary path');
   assert.deepEqual(ask(`${TOP}/widget.js`, 'win32'), [WIDGET], 'the control: a local path is looked up');
 
@@ -218,10 +218,10 @@ test('the git call is given a time limit, and a timeout, a missing git or a runn
   assert.equal(calls.length, 1);
 });
 
-test('the limit covers the check of the asked path: when that alone spends it, git is not called', () => {
-  let calls = 0;
+test('the limit covers the check of the asked path: when that alone spends it, nothing is listed', () => {
+  let calls = [];
   const run = (args) => {
-    calls++;
+    calls.push(args[2]);
     return fakeGit(['src/lib/widget.js'])(args);
   };
   const slowDisk = (p) => {
@@ -229,10 +229,22 @@ test('the limit covers the check of the asked path: when that alone spends it, g
     return p === WIDGET;
   };
   assert.deepEqual(suggest(`${TOP}/widget.js`, TOP, { run, exists: slowDisk, limit: 60000 }), [WIDGET], 'the control: a slow disk, inside the limit');
-  assert.ok(calls > 0);
-  calls = 0;
+  assert.deepEqual(calls, ['rev-parse', 'ls-files']);
+  calls = [];
   assert.deepEqual(suggest(`${TOP}/widget.js`, TOP, { run, exists: slowDisk, limit: 50 }), []);
-  assert.equal(calls, 0);
+  assert.deepEqual(calls, ['rev-parse']);
+});
+
+test('a path outside the working directory\'s repository is never looked at on disk, so a drive that does not answer cannot hold the hook', () => {
+  const seen = [];
+  const disk = (p) => {
+    seen.push(p);
+    return false;
+  };
+  for (const missing of ['Z:/share/widget.js', '/mnt/gone/widget.js']) assert.deepEqual(suggest(missing, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk, platform: 'win32' }), [], missing);
+  assert.deepEqual(seen, []);
+  suggest(`${TOP}/widget.js`, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk });
+  assert.equal(seen[0], `${TOP}/widget.js`, 'the control: inside the repository the asked path is checked first');
 });
 
 test('a git call is never handed a limit of zero or less', (t) => {

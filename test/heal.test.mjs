@@ -17,8 +17,8 @@ const GUARD = `export default { id: 'local.demo', action: 'deny', message: '', c
 `;
 
 const RULES = [
-  { id: 'demo.get-id', match: { name: 'mytool', command: '\\bget\\b', hasFlag: '--id' }, message: 'get takes keys positionally', cases: { fire: ['mytool get --id A-1'], pass: ['mytool get A-1'] } },
-  { id: 'demo.comment-id', match: { name: 'mytool', command: '\\bcomment\\b', hasFlag: '--id', lacksFlag: '--issue-id' }, message: 'comment names the card with --issue-id', cases: { fire: ['mytool comment --id A-1 --body x'], pass: ['mytool comment --issue-id A-1 --id 7 --body x'] } },
+  { id: 'demo.get-id', match: { name: 'mytool', command: '\\bget(?![\\w-])', hasFlag: '--id' }, message: 'get takes keys positionally', cases: { fire: ['mytool get --id A-1'], pass: ['mytool get A-1'] } },
+  { id: 'demo.comment-id', match: { name: 'mytool', command: '\\bcomment(?![\\w-])', hasFlag: '--id', lacksFlag: '--issue-id' }, message: 'comment names the card with --issue-id', cases: { fire: ['mytool comment --id A-1 --body x'], pass: ['mytool comment --issue-id A-1 --id 7 --body x'] } },
 ];
 
 function setup({ state } = {}) {
@@ -63,7 +63,7 @@ test('guard port: a dry run checks the rules against their cases, each other and
   assert.equal(cli(h.env, 'guard', 'port', 'local.demo', rules(fixed)).code, 0);
 
   // A rule that catches another rule's pass case, and a rule that misses a case, both fail.
-  const clash = [...structuredClone(fixed), { id: 'demo.any-comment', match: { name: 'mytool', command: '\\bcomment\\b' }, message: 'm', cases: { fire: ['mytool comment x'], pass: ['mytool get A-1'] } }];
+  const clash = [...structuredClone(fixed), { id: 'demo.any-comment', match: { name: 'mytool', command: '\\bcomment(?![\\w-])' }, message: 'm', cases: { fire: ['mytool comment x'], pass: ['mytool get A-1'] } }];
   const c = cli(h.env, 'guard', 'port', 'local.demo', rules(clash, 'clash.json'));
   assert.equal(c.code, 1);
   assert.match(c.out, /a pass case of demo\.comment-id, but demo\.any-comment catches it/);
