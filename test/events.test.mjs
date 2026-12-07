@@ -21,6 +21,17 @@ const hidden = (text, secret, want) => {
   if (want) assert.equal(out, want);
 };
 
+test('redact stops a value at a backtick, so a code span around it keeps its closing backtick', () => {
+  for (const [text, want] of [
+    ['`deploy token=abcdefgh123`', '`deploy token=[REDACTED]`'],
+    ['`export GITHUB_TOKEN=abcdefghijkl`', '`export GITHUB_TOKEN=[REDACTED]`'],
+    ['`run --password hunter2xx`', '`run --password [REDACTED]`'],
+    ['`set MY_SECRET=abcdef12`', '`set MY_SECRET=[REDACTED]`'],
+    ['`pass api_key: abcdefgh12`', '`pass api_key: [REDACTED]`'],
+    ['`mysql -u root -phunter2xx`', '`mysql -u root -p[REDACTED]`'],
+  ]) assert.equal(redact(text), want);
+});
+
 test('redact: a password in an https URL', () => {
   hidden('git clone https://alice:hunter2@example.com/r.git', 'hunter2', 'git clone https://alice:[REDACTED]@example.com/r.git');
 });
