@@ -95,6 +95,12 @@ test('issues: add, fix, computed status, search', () => {
   assert.match(cli(h.env, 'issues').out, /^open/m);
   cli(h.env, 'issue', 'fix', 'AB-0001', 'core.stdin-hang now refuses it');
   assert.match(cli(h.env, 'issues').out, /^watching/m);
+  // A second fix restarts the watch: the review relies on it when it promotes a hint (commands/review.md, step 8).
+  const stall = { id: 'x1', ts: new Date().toISOString(), kind: 'stall', session_id: 's1', tool: 'Bash', command: 'grep -n TODO' };
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify(stall) + '\n', { flag: 'a' });
+  assert.match(cli(h.env, 'issues').out, /^recurring/m, 'the stall came after the first fix');
+  cli(h.env, 'issue', 'fix', 'AB-0001', 'a hint now says so at first use');
+  assert.match(cli(h.env, 'issues').out, /^watching/m, 'failures before the new fix no longer count against it');
   assert.match(cli(h.env, 'search', 'stdin').out, /AB-0001/);
   h.done();
 });
