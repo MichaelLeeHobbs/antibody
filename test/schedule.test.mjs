@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { cli, tempHome } from './helpers.mjs';
 import { canWrite, isReviewRun, modeOf, parseCrontab, parseLaunchd, parseSchtasks, protectedData, reviewRuns, scanTranscript } from '../lib/schedule.mjs';
@@ -184,5 +184,25 @@ test('schedule recommends Auto mode everywhere and never acceptEdits', () => {
   assert.match(out, /doctor says whether the review was refused any writes/);
   if (process.platform === 'win32') assert.match(out, /Register-ScheduledTask -Force /, 'replaces an older job');
   else assert.match(out, /0 9 \* \* \* cd ".*" && claude -p "\/antibody:review" --permission-mode auto/);
+  h.done();
+});
+
+test('a bug draft keeps doctor\'s review-run warning without the transcript\'s path, session id or text', () => {
+  const h = tempHome();
+  const env = { ...h.env, ANTIBODY_HOME: join(h.env.CLAUDE_CONFIG_DIR, 'antibody') };
+  cli(env, 'init');
+  const session = '0b5e6f1a-7c2d-4e8f-9a1b-3c4d5e6f7a8b';
+  fakeTranscript(h, session, [...reviewStart, refusal(join(env.ANTIBODY_HOME, 'issues', 'AB-0042.md')), loginExpired], 1000);
+  assert.match(cli(env, 'doctor').out, /transcript: .*0b5e6f1a/, 'doctor itself still names the transcript');
+  const out = join(h.dir, 'bug.md');
+  const r = cli(env, 'bug', '--out', out);
+  assert.equal(r.code, 0, r.err);
+  const draft = readFileSync(out, 'utf8');
+  assert.match(draft, /WARN  the newest review run \(\d{4}-\d\d-\d\d\) was refused 1 write\(s\) to the data folder and couldn't sign in: the claude CLI has no working login/);
+  assert.match(draft, /ok    node /, 'doctor\'s other lines stay');
+  assert.doesNotMatch(draft, /transcript:/);
+  assert.ok(!draft.includes(session), 'no session id');
+  assert.doesNotMatch(draft, /OAuth session expired|Failed to authenticate/, 'no text quoted from the transcript');
+  assert.doesNotMatch(draft, /AB-0042/, 'no path taken from the transcript');
   h.done();
 });
