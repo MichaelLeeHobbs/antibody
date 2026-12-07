@@ -99,8 +99,21 @@ test('issues: add, fix, computed status, search', () => {
   const stall = { id: 'x1', ts: new Date().toISOString(), kind: 'stall', session_id: 's1', tool: 'Bash', command: 'grep -n TODO' };
   writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify(stall) + '\n', { flag: 'a' });
   assert.match(cli(h.env, 'issues').out, /^recurring/m, 'the stall came after the first fix');
-  cli(h.env, 'issue', 'fix', 'AB-0001', 'a hint now says so at first use');
+  // With no text the fix it holds is kept, quotes and all: that text is what a failure hands back.
+  const exact = 'Name the file: `grep -E "a|b" C:\\tmp\\x`, it\'s never stdin.';
+  cli(h.env, 'issue', 'fix', 'AB-0001', exact);
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ ...stall, id: 'x2', ts: new Date().toISOString() }) + '\n', { flag: 'a' });
+  assert.match(cli(h.env, 'issues').out, /^recurring/m);
+  assert.match(cli(h.env, 'issue', 'fix', 'AB-0001').out, /^AB-0001 fix kept; now watching for recurrence$/m);
   assert.match(cli(h.env, 'issues').out, /^watching/m, 'failures before the new fix no longer count against it');
+  assert.equal(JSON.parse(cli(h.env, 'issue', 'show', 'AB-0001').out.split('---\n')[1]).fix, exact);
+  // An issue that holds no fix has nothing to keep.
+  writeFileSync(f, '---\n{"title":"another one","when":{"kind":"failure","command":"^twg"}}\n---\n\nbody\n');
+  cli(h.env, 'issue', 'add', f);
+  const none = cli(h.env, 'issue', 'fix', 'AB-0002');
+  assert.notEqual(none.code, 0);
+  assert.match(none.err, /Give the text\./);
+  assert.equal(JSON.parse(cli(h.env, 'issue', 'show', 'AB-0002').out.split('---\n')[1]).fixedAt, undefined, 'and its watch does not start');
   assert.match(cli(h.env, 'search', 'stdin').out, /AB-0001/);
   h.done();
 });
