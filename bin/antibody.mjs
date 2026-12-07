@@ -2,10 +2,9 @@
 // antibody's command line. Run with no arguments for the list of commands.
 import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
-import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
+import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, scrub, signature } from '../lib/events.mjs';
 import { friction } from '../lib/friction.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
@@ -274,6 +273,9 @@ async function main() {
 
     case 'doctor': {
       const online = flag('--online');
+      // From `bug`: its draft becomes a public issue. A review transcript's path names the person's
+      // folders and the session, and what doctor quotes from it is their session's text.
+      const forBug = flag('--for-bug');
       const p = paths();
       const problems = [];
       const ok = (s) => say(`ok    ${s}`);
@@ -320,10 +322,13 @@ async function main() {
       const login = 'run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN for the job, or use the desktop app\'s scheduled task';
       const signIn = (e) => (/x-api-key/i.test(e) ? `the API rejected its key: if ANTHROPIC_API_KEY is set for the job, fix or unset it; otherwise the claude CLI has no login: ${login}` : `the claude CLI has no working login: ${login}`);
       reviewRuns().forEach((r, i) => {
-        const what = [r.refused.length && `was refused ${r.refused.length} write(s) to the data folder (${[...new Set(r.refused)].slice(0, 3).join(', ')})`, r.authError && `couldn't sign in ("${r.authError}")`].filter(Boolean).join(' and ');
+        const what = [
+          r.refused.length && `was refused ${r.refused.length} write(s) to the data folder${forBug ? '' : ` (${[...new Set(r.refused)].slice(0, 3).join(', ')})`}`,
+          r.authError && `couldn't sign in${forBug ? '' : ` ("${r.authError}")`}`,
+        ].filter(Boolean).join(' and ');
         if (!what) return i === 0 && ok(`the newest review run (${r.date}) had no refused writes or sign-in errors`);
         const fix = r.authError ? signIn(r.authError) : 'its permission mode can\'t write there; run it in Auto mode';
-        if (i === 0) warn(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule; transcript: ${r.file}`);
+        if (i === 0) warn(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule${forBug ? '' : `; transcript: ${r.file}`}`);
         else say(`note  an earlier review run (${r.date}) ${what}`);
       });
       const have = installedVersion();
@@ -816,14 +821,7 @@ async function main() {
 // ---------------------------------------------------------------------------------------------
 
 // A bug report about antibody itself, for the person to read before anything leaves the machine.
-// Logged events are already redacted; this runs redact again and takes out the home folder.
-function scrub(v) {
-  const homes = [homedir(), homedir().replace(/\\/g, '/'), homedir().replace(/\\/g, '\\\\')];
-  let s = redact(typeof v === 'string' ? v : JSON.stringify(v, null, 2));
-  for (const h of homes) s = s.split(h).join('~');
-  return s;
-}
-
+// Logged events were redacted with the patterns of their day; scrub runs today's again.
 function bugDraft(eventId, issueId, outFile) {
   const out = [];
   const p = (s = '') => out.push(s);
@@ -833,7 +831,7 @@ function bugDraft(eventId, issueId, outFile) {
   p('');
   p('## Setup');
   p('');
-  const doc = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'doctor'], { encoding: 'utf8' });
+  const doc = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'doctor', '--for-bug'], { encoding: 'utf8' });
   p(`- antibody ${installedVersion()}, Node ${process.versions.node}, ${process.platform} ${process.arch}`);
   p(`- packs: ${config().packs.join(', ')}`);
   p('');
