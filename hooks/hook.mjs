@@ -241,7 +241,10 @@ const answered = (ids) => {
   return ids.some((id) => notes.has(id));
 };
 
-const ANSWER_TYPES = 'If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
+// commandHead() falls back to the tool's name when no stage names a command (`FOO=1`, a comment).
+const named = (tool, command) => SHELLS.has(tool) && typeof command === 'string' && commandHead(tool, command) !== tool;
+
+const ANSWER_TYPES ='If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
 const oneLine = (s, n = 120) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
 function failure(input) {
@@ -259,7 +262,11 @@ function failure(input) {
   const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text) });
   if (kind === 'noise') return;
   const hits = findMatches(ev);
-  if (!interrupt) remember(input, ev, hits.length > 0);
+  // A recovery is a later shell call that runs the same command, so only a shell call with a command
+  // name is watched. The watch is one per agent: a failed Read armed it with no command, ended the
+  // watch on an earlier shell failure, and a later `FOO=1` read as its fix (#47). The after-call hook
+  // doesn't run on Read, Grep or Glob, so they get no recovery (decided on #47).
+  if (!interrupt && named(tool, command)) remember(input, ev, hits.length > 0);
   const lines = [];
   for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${i.fix || 'no fix recorded yet; see the issue file.'}`);
   // A path that isn't there: no rule can stop a wrong guess, so the tracked files or folders of that
@@ -360,7 +367,8 @@ async function post(input) {
       const head = (c) => commandHead(tool, c).split(' ')[0];
       // m.command was redacted when saved; compare like with like.
       const now = redact(ti.command);
-      if (head(now) === head(m.command) && now !== m.command) {
+      // A watch written before only named shell calls armed one may hold no command.
+      if (named(tool, now) && named(tool, m.command) && head(now) === head(m.command) && now !== m.command) {
         log(input, { kind: 'recovery', cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
         // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.

@@ -72,6 +72,23 @@ test('the failure prompt offers --type test|intended, and the recovery asks for 
   h.done();
 });
 
+test('a recovery follows only a failed shell call with a command, and a failed Read does not end the watch on an earlier shell failure', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const ok = (command) => hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command }), tool_response: 'ok' });
+  const failRead = () => hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Read', { file_path: '/repo/nope.md' }), error: 'File does not exist.' });
+  failRead();
+  for (const c of ['FOO=1', '# a comment', '']) assert.equal(ok(c), null, `\`${c}\` is not the recovery of a failed Read`);
+  const id = idIn(fail(h.env, 'twg jira get --id MED-1').additionalContext);
+  failRead();
+  assert.match(ok('twg jira get MED-1').additionalContext, new RegExp(`that worked after event ${id} failed`), 'the shell failure\'s watch outlived the failed Read');
+  const failedNameless = idIn(fail(h.env, 'FOO=1').additionalContext);
+  assert.equal(ok('BAR=2'), null, 'a failed shell call with no command name arms no watch');
+  assert.deepEqual(events(h.env).filter((e) => e.kind === 'recovery').map((e) => e.after), [id]);
+  assert.ok(failedNameless);
+  h.done();
+});
+
 test('a recovery after a known issue does not ask for a note', () => {
   const h = tempHome();
   cli(h.env, 'init');
