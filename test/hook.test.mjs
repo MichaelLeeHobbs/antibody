@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { ROOT, addRule, call, cli, events, hook, pre, tempHome } from './helpers.mjs';
 
 test('PreToolUse: deny, ask, rewrite and allow', () => {
@@ -568,6 +569,39 @@ test('a hit keeps the file path only on a file-write tool or for a rule that mat
     ['block', 'Write', 'core.protect-plugin', null, join(ROOT, 'hooks', 'hook.mjs'), undefined],
   ]);
   assert.doesNotMatch(rawLog(h), /UNNAMED/);
+  h.done();
+});
+
+test('the sweep removes old markers from every state folder but snapshots, each after its own age', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const state = join(h.env.ANTIBODY_HOME, 'state');
+  const ago = (days) => new Date(Date.now() - days * 864e5);
+  const put = (rel, days) => {
+    const f = join(state, rel);
+    mkdirSync(join(f, '..'), { recursive: true });
+    writeFileSync(f, '{}');
+    utimesSync(f, ago(days), ago(days));
+  };
+  // [folder, a marker this old goes, a marker this old stays]
+  const ages = [['calls', 3, 1], ['sessions', 3, 1], ['errors', 3, 1], ['bg', 8, 6], ['plans', 31, 13], ['stop', 31, 13]];
+  for (const [dir, gone, kept] of ages) {
+    put(join(dir, 'old.json'), gone);
+    put(join(dir, 'new.json'), kept);
+  }
+  put(join('snapshots', '2026-01-01T00-00-00-000Z', 'config.json'), 400);
+  utimesSync(join(state, 'snapshots', '2026-01-01T00-00-00-000Z'), ago(400), ago(400));
+  put('review.json', 400);
+  put('update.json', 400);
+  // The sweep runs on one shell call in twenty. This makes the next call that one.
+  const dice = join(h.dir, 'dice.cjs');
+  writeFileSync(dice, 'Math.random = () => 0;\n');
+  const r = spawnSync(process.execPath, ['-r', dice, join(ROOT, 'hooks', 'hook.mjs')], { input: JSON.stringify({ hook_event_name: 'PreToolUse', ...call('Bash', { command: 'ls -la' }) }), env: h.env, encoding: 'utf8' });
+  assert.deepEqual([r.status, r.stderr], [0, '']);
+  // The call itself leaves a marker in state/calls; only the two planted ones are compared.
+  for (const [dir] of ages) assert.deepEqual(readdirSync(join(state, dir)).filter((f) => ['old.json', 'new.json'].includes(f)), ['new.json'], `state/${dir} keeps only its recent marker`);
+  assert.deepEqual(readdirSync(join(state, 'snapshots')), ['2026-01-01T00-00-00-000Z'], 'snapshots are never swept');
+  assert.ok(existsSync(join(state, 'review.json')) && existsSync(join(state, 'update.json')), 'files at the top of state are never swept');
   h.done();
 });
 
