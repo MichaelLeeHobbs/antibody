@@ -66,7 +66,8 @@ test('friction judges each learned.md line by its issue\'s failures per 100 sess
   issues.push({ id: 'AB-0004', title: 'slow', when: { tool: 'Bash', command: '^delta', kind: 'slow' }, fixedAt: new Date(NOW).toISOString() });
   issues.push(issueAt('AB-0005', 10, '^eps'));
   issues.push(issueAt('AB-0006', 10, '^zeta'));
-  const learned = '- Use alpha right. (AB-0001, 2026-11-26)\n- Use beta right. (AB-0002, 2026-11-26)\n- Use gamma right. (AB-0003, 2026-12-03)\n- Delta is slow. (AB-0004, 2026-11-26)\n- Eps is quiet. (AB-0005, 2026-11-26)\n- Zeta has no date. (AB-0006)\n';
+  issues.push(issueAt('AB-0007', 10, '^eta'));
+  const learned = '- Use alpha right. (AB-0001, 2026-11-26)\n- Use beta right. (AB-0002, 2026-11-26)\n- Use gamma right. (AB-0003, 2026-12-03)\n- Delta is slow. (AB-0004, 2026-11-26)\n- Eps is quiet. (AB-0005, 2026-11-26)\n- Zeta has no date. (AB-0006)\n- Eta is rare. (AB-0007, 2026-11-26)\n';
   // Ten sessions a day on both sides, so the rates are per session; and session logging long before.
   const log = [ev('session', 30, { session_id: 'p' })];
   for (let d = 1; d <= 16; d++) for (let s = 0; s < 10; s++) log.push(ev('session', d + 0.5, { session_id: `d${d}s${s}` }));
@@ -77,6 +78,8 @@ test('friction judges each learned.md line by its issue\'s failures per 100 sess
   for (let k = 0; k < 4; k++) log.push(ev('failure', 6, { tool: 'Bash', command: 'beta y', session_id: `d6s${k}` }));
   for (let k = 0; k < 3; k++) log.push(ev('slow', 12, { tool: 'Bash', command: 'delta x', session_id: `d12s${k + 3}` }));
   log.push(ev('slow', 6, { tool: 'Bash', command: 'delta y', session_id: 'd6s5' }));
+  // eta: one failure before and one after: too few to say the line failed, so it stays.
+  log.push(ev('failure', 12, { tool: 'Bash', command: 'eta x', session_id: 'd12s7' }), ev('failure', 6, { tool: 'Bash', command: 'eta y', session_id: 'd6s7' }));
   log.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
   const m = measure(log, { issues, days: 14, now: NOW, learned });
   const row = (id) => m.learned.issues.find((i) => i.id === id);
@@ -92,6 +95,8 @@ test('friction judges each learned.md line by its issue\'s failures per 100 sess
   assert.equal(row('AB-0005').falling, null);
   assert.match(out, /AB-0005: [\s\S]*?none before, so nothing to fall from/);
   assert.match(out, /AB-0006: [\s\S]*?its line has no landing date/);
+  assert.equal(row('AB-0007').falling, null);
+  assert.match(out, /AB-0007: [\s\S]*?too few to compare/);
   assert.equal((out.match(/NOT FALLING/g) || []).length, 1);
 });
 
