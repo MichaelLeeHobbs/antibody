@@ -61,7 +61,10 @@ test('the failure prompt offers --type test|intended, and the recovery asks for 
 
   const rec = hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'twg jira get MED-1' }), tool_response: 'ok' });
   assert.match(rec.additionalContext, new RegExp(`that worked after event ${id} failed \\(\`twg jira get --id MED-1\`\\)`));
-  assert.match(rec.additionalContext, new RegExp(`note ${id} "<what changed>"`));
+  assert.match(rec.additionalContext, new RegExp(`: antibody note ${id} "<what changed>"`));
+  assert.match(out.additionalContext, new RegExp(`: antibody note ${id} "<the fix>"`));
+  const ps = hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('PowerShell', { command: 'Get-Thing -Bad' }), error: 'Exit code 1\nerror: bad' });
+  assert.match(ps.additionalContext, /: node ".*antibody\.mjs" note e\w+ "<the fix>"/, 'PowerShell gets the full form');
   assert.match(rec.additionalContext, /--type test or --type intended/);
   assert.ok(events(h.env).some((e) => e.kind === 'recovery' && e.after === id));
 
@@ -97,8 +100,9 @@ test('Stop blocks once for unnoted failures and never loops', () => {
   const first = stop(h.env);
   assert.equal(first.decision, 'block');
   assert.match(first.reason, /2 failed calls in this session have no note yet/);
-  assert.match(first.reason, new RegExp(`- ${a} Bash: \`ls src/\\*\\.zz\`\\n  node ".*antibody\\.mjs" note ${a} "<the fix>"`));
-  assert.match(first.reason, new RegExp(`note ${b} `));
+  assert.match(first.reason, new RegExp(`- ${a} Bash: \`ls src/\\*\\.zz\`\\n- ${b} Bash: \`pnpm lint\`\\n`), 'one line per event');
+  assert.match(first.reason, /antibody note <id> "<the fix>"/, 'the note command is said once, by its short name');
+  assert.doesNotMatch(first.reason, /antibody\.mjs/);
   assert.doesNotMatch(first.reason, new RegExp(c), 'a noted failure is not listed');
   assert.doesNotMatch(first.reason, /make/, 'another session\'s failure is not listed');
   assert.match(first.reason, /--type test .* --type intended/);
@@ -152,7 +156,7 @@ test('Stop: test and intended answers count, non-shell failures show their error
   for (let k = 0; k < 10; k++) fail(h.env, `cmd${k} --x`);
   const many = stop(h.env);
   assert.match(many.reason, /10 failed calls/);
-  assert.equal((many.reason.match(/ note e\w+ "<the fix>"/g) || []).length, 8);
+  assert.equal((many.reason.match(/^- e\w+ /gm) || []).length, 8);
   assert.match(many.reason, /- and 2 more/);
   h.done();
 });
