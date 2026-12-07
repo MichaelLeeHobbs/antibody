@@ -244,7 +244,7 @@ const answered = (ids) => {
 // commandHead() falls back to the tool's name when no stage names a command (`FOO=1`, a comment).
 const named = (tool, command) => SHELLS.has(tool) && typeof command === 'string' && commandHead(tool, command) !== tool;
 
-const ANSWER_TYPES ='If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
+const ANSWER_TYPES = 'If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
 const oneLine = (s, n = 120) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 
 function failure(input) {
