@@ -1,0 +1,321 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join } from 'node:path';
+import { call, cli, events, hook, tempHome } from './helpers.mjs';
+import { format, measure } from '../lib/friction.mjs';
+import { MISSING, git, suggest } from '../lib/suggest.mjs';
+
+const scratch = (name) => mkdtempSync(join(tmpdir(), `antibody-${name}-`));
+// A throwaway git repository with these files tracked: added, which is all `git ls-files` needs.
+function repo(files) {
+  const dir = scratch('repo');
+  const run = (...args) => {
+    const r = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8' });
+    assert.equal(r.status, 0, r.stderr || String(r.error));
+  };
+  run('init', '-q');
+  for (const f of files) {
+    mkdirSync(dirname(join(dir, f)), { recursive: true });
+    writeFileSync(join(dir, f), f);
+  }
+  run('add', '-A');
+  return { dir, at: (...p) => join(dir, ...p), done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+// A folder that is in no repository. Said out loud, since a temp folder inside one would make every
+// "not a repository" case below pass for the wrong reason.
+function plainDir() {
+  const dir = scratch('plain');
+  assert.notEqual(spawnSync('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' }).status, 0, 'the temp folder must not be inside a git repository');
+  return { dir, done: () => rmSync(dir, { recursive: true, force: true }) };
+}
+// What a path leads to, however it is written: a temp folder is often behind a link or a short name.
+// It throws for a path that isn't there, so a candidate that doesn't exist fails the test.
+const real = (p) => realpathSync.native(p);
+const reals = (list) => {
+  for (const p of list) assert.ok(isAbsolute(p), `${p} is absolute`);
+  return list.map(real);
+};
+
+test('one tracked file has the name: its absolute path is handed back', () => {
+  const r = repo(['src/lib/widget.js', 'src/index.js']);
+  assert.deepEqual(reals(suggest(r.at('src', 'widget.js'), r.dir)), [real(r.at('src', 'lib', 'widget.js'))]);
+  r.done();
+});
+
+test('the working directory is a subfolder: a match elsewhere in the repository is still found', () => {
+  const r = repo(['docs/guide.md', 'LICENSE.txt', 'packages/app/index.js']);
+  const cwd = r.at('packages', 'app');
+  assert.deepEqual(reals(suggest(join(cwd, 'guide.md'), cwd)), [real(r.at('docs', 'guide.md'))]);
+  assert.deepEqual(reals(suggest('guide.md', cwd)), [real(r.at('docs', 'guide.md'))], 'a relative path is taken from the working directory');
+  assert.deepEqual(reals(suggest(join(cwd, 'LICENSE.txt'), cwd)), [real(r.at('LICENSE.txt'))], 'a file at the top level');
+  r.done();
+});
+
+test('the name differs only in case: found', () => {
+  const r = repo(['README.md']);
+  // Asked for in a folder that isn't there, so it is missing on a file system that ignores case too.
+  const found = suggest(r.at('docs', 'readme.md'), r.dir);
+  assert.deepEqual(reals(found), [real(r.at('README.md'))]);
+  assert.match(found[0], /[\\/]README\.md$/, 'as git has it, not as it was asked');
+  r.done();
+});
+
+test('a missing folder: the folder of that name is handed back', () => {
+  // A folder and a file share the name. The folder comes once, not once per file in it.
+  const r = repo(['packages/core/fixtures/a.json', 'packages/core/fixtures/deep/b.json', 'packages/core/index.js', 'notes/fixtures']);
+  const folder = real(r.at('packages', 'core', 'fixtures'));
+  const file = real(r.at('notes', 'fixtures'));
+  assert.deepEqual(reals(suggest(r.at('fixtures'), r.dir)).sort(), [file, folder].sort());
+  assert.deepEqual(reals(suggest(r.at('fixtures'), r.dir, { files: false })), [folder]);
+  assert.deepEqual(reals(suggest(r.at('fixtures'), r.dir, { folders: false })), [file]);
+  r.done();
+});
+
+test('five matches: three, the best trailing match first', () => {
+  // git lists them a, b, c, y, z: the order below is the ranking's, not git's.
+  const r = repo(['a/index.js', 'b/index.js', 'c/lib/index.js', 'y/lib/index.js', 'z/src/lib/index.js']);
+  assert.deepEqual(reals(suggest(r.at('src', 'lib', 'index.js'), r.dir)), [r.at('z', 'src', 'lib', 'index.js'), r.at('c', 'lib', 'index.js'), r.at('y', 'lib', 'index.js')].map(real));
+  r.done();
+});
+
+test('not a repository, and no match: nothing is suggested', () => {
+  const r = repo(['src/lib/widget.js']);
+  const plain = plainDir();
+  writeFileSync(join(plain.dir, 'widget.js'), 'x');
+  assert.equal(suggest(r.at('widget.js'), r.dir).length, 1, 'the control: the name is found where it is tracked');
+  assert.deepEqual(suggest(join(plain.dir, 'src', 'widget.js'), plain.dir), []);
+  assert.deepEqual(suggest(r.at('gadget.js'), r.dir), []);
+  assert.deepEqual(suggest(r.at('widget.js'), join(r.dir, 'no-such-folder')), [], 'a working directory that is gone');
+  assert.deepEqual(suggest(r.at('widget.js'), undefined), []);
+  assert.deepEqual(suggest('', r.dir), []);
+  assert.deepEqual(suggest(r.at('src', '..'), r.dir), []);
+  r.done();
+  plain.done();
+});
+
+test('a name with * or [ in it: no crash, and no match that the literal name would not give', () => {
+  const r = repo(['app/[id].js', 'app/i.js', 'app/d.js', 'app/[slug]/page.js', 'app/s/page.js']);
+  assert.deepEqual(reals(suggest(r.at('pages', 'i.js'), r.dir)), [real(r.at('app', 'i.js'))], 'the control: i.js is there to be matched');
+  // As a glob, [id] is "i or d" and [slug] is one letter of four.
+  assert.deepEqual(reals(suggest(r.at('pages', '[id].js'), r.dir)), [real(r.at('app', '[id].js'))]);
+  assert.deepEqual(reals(suggest(r.at('[slug]'), r.dir)), [real(r.at('app', '[slug]'))]);
+  assert.deepEqual(suggest(r.at('pages', '*.js'), r.dir), []);
+  assert.deepEqual(suggest(r.at('pages', '?.js'), r.dir), []);
+  assert.deepEqual(suggest(r.at('*'), r.dir), []);
+  r.done();
+});
+
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+test('the git call is given a time limit, and a timeout, a missing git or a runner that throws adds nothing', () => {
+  const r = repo(['src/lib/widget.js']);
+  const ask = (opts) => suggest(r.at('widget.js'), r.dir, opts);
+  const limits = [];
+  const timed = (args, ms) => {
+    limits.push(ms);
+    return git(args, ms);
+  };
+  assert.equal(ask({ run: timed }).length, 1, 'the control: through this runner it is found');
+  assert.ok(limits.length > 0 && limits.every((ms) => ms > 0 && ms <= 2000), `every git call has a limit of at most 2 seconds: ${limits}`);
+
+  // A runner gives null for a call that timed out, failed or couldn't start.
+  assert.deepEqual(ask({ run: () => null }), []);
+  assert.deepEqual(ask({ run: () => { throw new Error('git blew up'); } }), []);
+
+  // The limit is for the lookup, not for each call: once it is spent no other call starts.
+  const calls = [];
+  const slow = (args, ms) => {
+    calls.push(args);
+    sleep(80);
+    return git(args, 5000);
+  };
+  assert.equal(ask({ run: slow }).length, 1, 'the control: slow, but inside the limit');
+  assert.ok(calls.length > 1, 'and that takes more than one call');
+  calls.length = 0;
+  assert.deepEqual(ask({ run: slow, limit: 50 }), []);
+  assert.equal(calls.length, 1);
+  r.done();
+});
+
+test('the git runner stops at its limit, and a git that fails or is missing gives null', () => {
+  const plain = plainDir();
+  assert.match(git(['--version'], 5000), /^git version /, 'the real git runs');
+  const t0 = Date.now();
+  assert.equal(git(['-e', 'setTimeout(() => {}, 60000)'], 300, process.execPath), null, 'timed out');
+  assert.ok(Date.now() - t0 < 30000, 'it did not wait for the child to finish');
+  assert.equal(git(['-C', plain.dir, 'rev-parse', '--show-toplevel'], 5000), null, 'failed');
+  assert.equal(git(['--version'], 5000, 'antibody-no-such-git'), null, 'missing');
+  plain.done();
+});
+
+test('a candidate the error text already names is left out', () => {
+  const r = repo(['a/widget.js', 'b/widget.js']);
+  const both = suggest(r.at('widget.js'), r.dir);
+  assert.equal(both.length, 2);
+  const [first, second] = both;
+  const ask = (error) => suggest(r.at('widget.js'), r.dir, { error });
+  assert.deepEqual(ask(`File does not exist. Did you mean ${first}?`), [second]);
+  const back = first.replace(/\//g, '\\');
+  assert.deepEqual(ask(`File does not exist. Did you mean ${back}?`), [second], 'written with backslashes');
+  assert.deepEqual(ask(JSON.stringify({ error: `Did you mean ${back}?` })), [second], 'and with them doubled, as in JSON');
+  assert.deepEqual(ask(`File does not exist. Did you mean ${first}x?`), both, 'a longer path is another file');
+  assert.deepEqual(ask(`Path does not exist: ${r.at('widget.js')}`), both, 'the path that was asked for is not a candidate');
+  r.done();
+});
+
+test('on a file system that tells case apart, the asked path in the error text does not hide its sibling', () => {
+  // No test machine is sure to have such a file system, so git and the disk are stood in for here.
+  const run = (args) => (args.includes('rev-parse') ? '/work/repo\n' : 'README.md\0');
+  const exists = (p) => p === '/work/repo/README.md';
+  const ask = (error) => suggest('/work/repo/readme.md', '/work/repo', { run, exists, error });
+  assert.deepEqual(ask('File does not exist.'), ['/work/repo/README.md']);
+  assert.deepEqual(ask('Path does not exist: /work/repo/readme.md'), ['/work/repo/README.md']);
+  assert.deepEqual(ask('File does not exist. Did you mean /work/repo/README.md?'), []);
+});
+
+test('a tracked file that is gone from disk is not handed back, and a path that exists gets nothing', () => {
+  const r = repo(['a/widget.js', 'b/widget.js']);
+  assert.equal(suggest(r.at('widget.js'), r.dir).length, 2, 'the control: both are found');
+  assert.deepEqual(suggest(r.at('b', 'widget.js'), r.dir), [], 'the path is there, whatever the error said');
+  rmSync(r.at('a', 'widget.js'));
+  assert.deepEqual(reals(suggest(r.at('widget.js'), r.dir)), [real(r.at('b', 'widget.js'))]);
+  r.done();
+});
+
+test('which errors say a path does not exist', () => {
+  for (const said of ['File does not exist.', 'File does not exist. Note: your current working directory is /work.', 'Path does not exist: src/nope', 'Directory does not exist: /work/nope', "ENOENT: no such file or directory, open '/work/nope.js'", 'rg: /work/nope: No such file or directory (os error 2)']) {
+    assert.ok(MISSING.test(said), said);
+  }
+  for (const other of ['File content (31000 tokens) exceeds maximum allowed tokens (25000).', 'EISDIR: illegal operation on a directory, read', 'Permission denied', 'No files found', 'InputValidationError: path must be a string', '']) {
+    assert.ok(!MISSING.test(other), other);
+  }
+});
+
+// The hook, on a failed call.
+const PREFIX = 'Tracked files with that name: ';
+const failed = (h, tool, input, error, extra = {}) => hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call(tool, input, extra), error });
+const handed = (out) => out.additionalContext.split('\n').filter((l) => l.startsWith(PREFIX)).flatMap((l) => l.slice(PREFIX.length).split(', '));
+
+test('a failed Read on a missing path gets one line after the known fix; the said event carries the count and friction prints it', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'issues'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'issues', 'AB-0001.md'), '---\n' + JSON.stringify({ id: 'AB-0001', title: 'a guessed path', when: { tool: 'Read', error: 'does not exist' }, fix: 'List the folder first.' }) + '\n---\n\nbody\n');
+  const r = repo(['src/only-here/widget.js', 'src/index.js']);
+  const out = failed(h, 'Read', { file_path: r.at('src', 'widget.js') }, 'File does not exist.', { cwd: r.dir });
+
+  const lines = out.additionalContext.split('\n');
+  assert.equal(lines.length, 3, out.additionalContext);
+  assert.match(lines[0], /^Known issue AB-0001 \(a guessed path\): List the folder first\.$/);
+  assert.ok(lines[1].startsWith(PREFIX), lines[1]);
+  assert.deepEqual(reals(handed(out)), [real(r.at('src', 'only-here', 'widget.js'))]);
+  assert.match(lines[2], /^antibody logged this as event e\w+\. /);
+
+  const all = events(h.env, { all: true });
+  const failure = all.find((e) => e.kind === 'failure');
+  assert.deepEqual(all.filter((e) => e.kind === 'said').map((e) => [e.what, e.about, e.suggested, e.chars]), [['recall', failure.id, 1, out.additionalContext.length]]);
+  assert.ok(!JSON.stringify(all).includes('only-here'), 'the log keeps the count, not the paths');
+
+  const text = cli(h.env, 'friction').out;
+  assert.match(text, /^- Missing-path failures given the tracked files of that name: 1 \(1 candidate\)/m, text);
+  r.done();
+  h.done();
+});
+
+test('Grep and Glob are looked up by their path: Glob gets folders, Grep both, Read files', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const r = repo(['packages/core/fixtures/a.json', 'notes/fixtures']);
+  const folder = real(r.at('packages', 'core', 'fixtures'));
+  const file = real(r.at('notes', 'fixtures'));
+  const asked = r.at('fixtures');
+  const at = { cwd: r.dir };
+  assert.deepEqual(reals(handed(failed(h, 'Grep', { pattern: 'x', path: asked }, `Path does not exist: ${asked}`, at))).sort(), [file, folder].sort());
+  assert.deepEqual(reals(handed(failed(h, 'Glob', { pattern: '*.json', path: asked }, `Directory does not exist: ${asked}`, at))), [folder]);
+  assert.deepEqual(reals(handed(failed(h, 'Read', { file_path: asked }, 'File does not exist.', at))), [file]);
+  assert.deepEqual(events(h.env, { all: true }).filter((e) => e.kind === 'said').map((e) => e.suggested), [2, 1, 1]);
+  r.done();
+  h.done();
+});
+
+test('not a repository, no match, another error, another tool, git missing: the message is what it is today', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const r = repo(['src/lib/widget.js']);
+  const plain = plainDir();
+  const empty = scratch('bin');
+  // The message with its event id taken out, which differs from call to call.
+  const ask = (tool, input, error, extra, env = h.env) => {
+    const out = hook(env, { hook_event_name: 'PostToolUseFailure', ...call(tool, input, { cwd: r.dir, ...extra }), error });
+    return out.additionalContext.split(events(h.env).at(-1).id).join('<id>');
+  };
+  const missing = { file_path: r.at('src', 'widget.js') };
+  const gone = 'File does not exist.';
+  const withLine = ask('Read', missing, gone);
+  const today = withLine.split('\n').filter((l) => !l.startsWith(PREFIX)).join('\n');
+  assert.equal(withLine.split('\n').length, 2, 'the control: this call gets the line');
+  assert.match(today, /^antibody logged this as event <id>\. Once you find what works, record it in one line: .* note <id> "<the fix>"\. [^\n]*$/);
+
+  assert.equal(ask('Read', { file_path: join(plain.dir, 'widget.js') }, gone, { cwd: plain.dir }), today, 'not a repository');
+  assert.equal(ask('Read', { file_path: r.at('src', 'gadget.js') }, gone), today, 'no tracked file has the name');
+  assert.equal(ask('Read', missing, 'File content (31000 tokens) exceeds maximum allowed tokens (25000).'), today, 'another error');
+  assert.equal(ask('Read', { file_path: r.at('src', 'lib', 'widget.js') }, gone), today, 'the path exists');
+  assert.equal(ask('Read', missing, gone, { is_interrupt: true }), today, 'the person pressed stop');
+  assert.equal(ask('Write', { file_path: r.at('src', 'widget.js'), content: 'x' }, gone), today, 'a tool that is not looked up');
+  assert.equal(ask('Bash', { command: 'cat src/widget.js' }, 'Exit code 1\ncat: src/widget.js: No such file or directory'), today, 'a shell call');
+  assert.equal(ask('Grep', { pattern: 'x' }, 'Path does not exist: src'), today, 'no path in the call');
+  // git can't be found: PATH holds one empty folder (with none at all, a default path is searched).
+  const noGit = { ...Object.fromEntries(Object.entries(h.env).filter(([k]) => k.toUpperCase() !== 'PATH')), PATH: empty };
+  assert.equal(ask('Read', missing, gone, {}, noGit), today, 'git is missing');
+
+  const said = events(h.env, { all: true }).filter((e) => e.kind === 'said');
+  assert.equal(said.length, 10);
+  assert.deepEqual(said.map((e) => e.suggested), [1, ...Array(9).fill(undefined)], 'no count where nothing was given');
+  r.done();
+  plain.done();
+  rmSync(empty, { recursive: true, force: true });
+  h.done();
+});
+
+// antibody friction.
+const DAY = 864e5;
+const NOW = Date.parse('2026-12-06T12:00:00.000Z');
+let seq = 0;
+const ev = (kind, ago, extra = {}) => ({ id: extra.id || `x${++seq}`, ts: new Date(NOW - ago * DAY + ++seq).toISOString(), kind, session_id: 's1', ...extra });
+const LINE = '- Missing-path failures given the tracked files of that name: ';
+
+test('friction counts the failures given candidates, the candidates, and the recoveries that followed', () => {
+  const log = [
+    ev('session', 9),
+    // Before the window: not counted.
+    ev('said', 8, { what: 'failure', chars: 300, about: 'f0', suggested: 3 }),
+    ev('failure', 1, { id: 'f1', tool: 'Read' }),
+    ev('said', 1, { what: 'failure', chars: 300, about: 'f1', suggested: 2 }),
+    ev('failure', 1, { id: 'f2', tool: 'Grep' }),
+    ev('said', 1, { what: 'recall', chars: 400, about: 'f2', suggested: 3 }),
+    // A failure that got no candidates, and a shell failure that recovered: neither is counted.
+    ev('failure', 1, { id: 'f3', tool: 'Read' }),
+    ev('said', 1, { what: 'failure', chars: 200, about: 'f3' }),
+    ev('failure', 1, { id: 'f4', tool: 'Bash', command: 'curl x' }),
+    ev('said', 1, { what: 'failure', chars: 200, about: 'f4' }),
+    ev('recovery', 1, { tool: 'Bash', command: 'curl y', after: 'f4' }),
+  ];
+  const opts = { days: 7, now: NOW };
+  const quiet = measure(log, opts);
+  assert.deepEqual(quiet.suggest, { failures: 2, candidates: 5, recovered: 0 });
+  assert.ok(format(quiet).includes(`${LINE}2 (5 candidates). A recovery is logged only for shell calls, so whether one followed can't be measured for Read, Grep and Glob yet.`), format(quiet));
+
+  const m = measure([...log, ev('recovery', 1, { tool: 'Grep', after: 'f2' })], opts);
+  assert.deepEqual(m.suggest, { failures: 2, candidates: 5, recovered: 1 });
+  assert.ok(format(m).includes(`${LINE}2 (5 candidates); followed by a recovery: 1 of 2 (50%)\n`), format(m));
+
+  const none = measure(log.filter((e) => !e.suggested), opts);
+  assert.deepEqual(none.suggest, { failures: 0, candidates: 0, recovered: 0 });
+  assert.ok(format(none).includes(`${LINE}0\n`), format(none));
+
+  const old = measure(log.filter((e) => e.kind === 'failure'), opts);
+  assert.ok(format(old).includes(`${LINE}not in this log yet (`), format(old));
+});
