@@ -56,6 +56,11 @@ Claude Code notices an update only when the version changes, so every release bu
   - **The log keeps the count, not the paths.** The failure's `said` event carries `suggested`, and `antibody friction` prints how many failures were given candidates and how many candidates. It also counts how many of those a recovery followed, but a `recovery` event is logged only for shell calls, so whenever there is anything to count the line says that this can't be measured for Read, Grep and Glob yet.
   - **A failed shell call is still logged and answered when the state folder can't be written.** With a file where `state` should be, the call marker and the recovery watch are skipped (no run time in the log, no recovery prompt); the failure's log entry and its known fix used to be lost.
   - The error wording was checked against one install's log, where it matched every missing-path error. Windows' own wording ("The system cannot find the path specified") is not matched and was not in that log. Not yet seen in a real session: the new line itself.
+- **Smaller fixes from the reviews of #44 to #46** ([#47](https://github.com/MichaelLeeHobbs/antibody/issues/47)):
+  - **A missing path outside the working directory's repository is never looked at on disk,** so a drive letter mapped to a host that doesn't answer can no longer hold the failure hook past its timeout. The path asked for is checked only once git has answered from the repository it is in.
+  - **A hint's marker folder carries a hash of the session and agent ids,** so two agents whose ids make the same readable name (`S` with agent `a-b` and `S-a` with agent `b`, ids alike in their first 80 characters, ids that differ only by case on Windows) each get the hint. Markers written before this release aren't read, so each hint in effect comes once more in a session already running.
+  - **The report says why an enforced hint has no rates:** its `stateChanged` is missing, is not a date, or is in the future. It said "no stateChanged date" for all three.
+  - The two copies of "run a program under a time limit" are one helper.
 
 By hand: nothing.
 

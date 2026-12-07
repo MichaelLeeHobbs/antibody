@@ -87,6 +87,11 @@ const callId = (input) => safe(input.tool_use_id || createHash('sha1').update(JS
 // watch and the Stop check are kept per agent: a parent is never asked about calls it didn't make.
 const who = (input) => safe(input.session_id) + (input.agent_id ? `-${safe(input.agent_id)}` : '');
 const callFile = (input) => stateFile('calls', `${safe(input.session_id)}-${callId(input)}.json`);
+// An agent's hint marker folder: its readable name and a hash of the ids as given, since safe() can
+// make two agents' names one (session S with agent a-b and session S-a with agent b, ids alike in
+// their first 80 characters, ids that differ only by case on Windows). A compaction clears the main
+// session's folder by the same name.
+const hintFolder = (session, agent) => `${safe(session)}${agent ? `-${safe(agent)}` : ''}-${createHash('sha1').update(JSON.stringify([String(session ?? ''), String(agent ?? '')])).digest('hex').slice(0, 8)}`;
 
 // Every event says where it came from: the session, the subagent and its type, and the call. A field
 // the hook input lacks is left out, so `call` is always the hook's own tool_use_id (never callId()'s
@@ -140,7 +145,7 @@ function sweep() {
 function firstUse(input, rule, shadow) {
   try {
     const name = `${safe(rule.id)}-${createHash('sha1').update(String(rule.id)).digest('hex').slice(0, 8)}`;
-    closeSync(openSync(stateFile('hints', who(input), name + (shadow ? '~shadow' : '')), 'wx'));
+    closeSync(openSync(stateFile('hints', hintFolder(input.session_id, input.agent_id), name + (shadow ? '~shadow' : '')), 'wx'));
     return true;
   } catch {
     return false;
@@ -459,7 +464,7 @@ function sessionStart(input) {
   // so the session's hints must come again: its own markers go (a subagent's context is not the one
   // that changed, so its markers stay). Nothing else happens at such a start.
   if (input.source === 'compact' || input.source === 'clear') {
-    if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', safe(input.session_id)), { recursive: true, force: true }); } catch {}
+    if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', hintFolder(input.session_id)), { recursive: true, force: true }); } catch {}
     return;
   }
   const msgs = [whatsNew()];
