@@ -561,7 +561,8 @@ async function main() {
         const { parseIssue } = await import('../lib/issues.mjs');
         const parsed = text.startsWith('---\n') ? parseIssue(text, file) : { title: text.split('\n')[0].replace(/^#+\s*/, ''), body: text };
         if (!parsed.title) fail('The issue needs a title.');
-        const dup = listIssues().find((x) => x.title.toLowerCase() === parsed.title.toLowerCase());
+        // One `archive` moved is the same issue gone quiet; one archived by hand asks for a new issue.
+        const dup = listIssues({ archived: true }).find((x) => !x.archivedAt && x.title.toLowerCase() === parsed.title.toLowerCase());
         if (dup) fail(`${dup.id} already has this title; add a sighting: ${CLI} issue seen ${dup.id} <text>`);
         const { id: _drop, ...fields } = parsed;
         const i = createIssue(fields);
@@ -865,13 +866,20 @@ async function main() {
     case 'archive': {
       const events = readEvents({ since: days(90) });
       let moved = 0;
-      for (const i of listIssues()) {
-        if (status(i, events) !== 'fixed') continue;
-        ensureDir(paths().archive);
-        renameSync(join(paths().issues, `${i.id}.md`), join(paths().archive, `${i.id}.md`));
-        moved++;
+      let back = 0;
+      for (const i of listIssues({ archived: true })) {
+        const quiet = status(i, events) === 'fixed';
+        if (!i.archived && quiet) {
+          ensureDir(paths().archive);
+          renameSync(join(paths().issues, `${i.id}.md`), join(paths().archive, `${i.id}.md`));
+          moved++;
+        } else if (i.archived && !i.archivedAt && !quiet) {
+          // It failed again since its fix (or the fix was recorded anew): active again, until quiet.
+          renameSync(join(paths().archive, `${i.id}.md`), join(paths().issues, `${i.id}.md`));
+          back++;
+        }
       }
-      say(`archived ${moved} fixed, quiet issues (search still reads them)`);
+      say(`archived ${moved} fixed, quiet issues (search still reads them)${back ? `; moved ${back} back out of the archive, since each failed again after its fix` : ''}`);
       return;
     }
 
@@ -1008,7 +1016,11 @@ function report(n, { rules, errors }) {
   const events = readEvents({ since }).filter(work);
   const log90 = readEvents({ since: days(90) });
   const all90 = log90.filter(work);
-  const issues = listIssues();
+  // An archived issue is still known: the hook hands back its fix (a hand-archived one has no matcher
+  // left). One `archive` moved there that has failed again since its fix is listed with the active
+  // ones, so the review strengthens it instead of writing a second issue, and `archive` moves it back.
+  const everyIssue = listIssues({ archived: true });
+  const issues = everyIssue.filter((i) => !i.archived || (!i.archivedAt && status(i, all90) !== 'fixed'));
   const out = [];
   const p = (s = '') => out.push(s);
   const count = (xs, key) => Object.entries(xs.reduce((m, x) => ((m[key(x)] = (m[key(x)] || 0) + 1), m), {})).sort((a, b) => b[1] - a[1]);
@@ -1040,7 +1052,6 @@ function report(n, { rules, errors }) {
   };
   // A failure that matched a known issue was asked for a note only if the known fix failed, and the
   // hooks never chase it, so it would count against the rate by design.
-  const everyIssue = listIssues({ archived: true });
   const { all: allFailed } = failures(events, everyIssue);
   const asked = allFailed.filter((e) => !e.auto);
   const { unmatched: failed } = failures(asked, everyIssue);
@@ -1053,7 +1064,7 @@ function report(n, { rules, errors }) {
   p(`Answers: ${types.map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}. Events answered only as test or intended are left out of everything below.`);
 
   const troubles = events.filter((e) => ['failure', 'timeout', 'stall', 'interrupt', 'slow'].includes(e.kind) && !dismissed(e));
-  const unexplained = troubles.filter((e) => !findMatches(e, issues).length);
+  const unexplained = troubles.filter((e) => !findMatches(e, everyIssue).length);
   p();
   p(`## Not covered by any issue (${unexplained.length} events), most common first`);
   for (const [sig, c] of count(unexplained, (e) => e.signature || `${e.tool} | ${e.kind}`).slice(0, 30)) {
@@ -1090,7 +1101,7 @@ function report(n, { rules, errors }) {
   p('## Issues');
   const st = issueRows(issues, all90, events).map((r) => [r.issue, r.status, r.sightings]);
   p(`${issues.length} issues: ${count(st, ([, s]) => s).map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}.`);
-  for (const [i, s, c] of st.filter(([, s]) => s === 'recurring')) p(`- RECURRING ${i.id} ${i.title} (${c}x this period): the fix did not hold; strengthen it`);
+  for (const [i, s, c] of st.filter(([, s]) => s === 'recurring')) p(`- RECURRING ${i.id} ${i.title} (${c}x this period${i.archived ? ', archived' : ''}): the fix did not hold; strengthen it`);
   for (const [i, , c] of st.filter(([, s]) => s === 'open')) p(`- open ${i.id} ${i.title}${c ? ` (${c}x this period)` : ''}`);
   const blind = issues.filter((i) => !Object.keys(i.when || {}).length);
   if (blind.length) p(`- ${blind.length} issues have no "when" matcher, so their fix cannot be handed back at the moment of failure: ${blind.slice(0, 15).map((i) => i.id).join(', ')}${blind.length > 15 ? ', ...' : ''}`);
