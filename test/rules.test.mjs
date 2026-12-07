@@ -469,6 +469,19 @@ test('lint: a \\bverb\\b regex that also matches verb-suffix, and a guard that r
   assert.deepEqual(msgs(rule({ ...guard, cases: { fire: ['twg push --force'], pass: ['twg push', 'twg help push'] } })), [], 'a pass case shows the rule thought about help');
   assert.deepEqual(msgs(rule({ ...guard, action: 'warn' })), [], 'a warn stops nothing');
   assert.deepEqual(msgs(rule({ id: 'g', match: { command: 'twg.*--force' }, cases: { fire: ['twg push --force'], pass: ['twg push'] } })).filter((m) => /--help/.test(m)), [], 'only a rule that names its command');
+
+  // A loose word that only keeps the rule from firing is no false positive; a `not` inside a `not` fires again.
+  const base = { id: 'n', match: { name: 'git' }, cases: { fire: ['git push'], pass: ['git status --help'] } };
+  assert.deepEqual(msgs(rule({ ...base, match: { name: 'git', notRaw: '\\bstatus\\b', notWhole: '\\bhelp\\b' } })).filter((m) => /regex/.test(m)), []);
+  assert.deepEqual(msgs(rule({ ...base, match: { name: 'git', not: [{ command: '\\bdry\\b' }] } })).filter((m) => /regex/.test(m)), []);
+  assert.equal(msgs(rule({ ...base, match: { name: 'git', not: [{ notRaw: '\\bpush\\b' }] } })).filter((m) => /regex/.test(m)).length, 1);
+  // A lookahead guards only when it keeps out `-`; every place the word stands in a fire case is probed.
+  assert.equal(msgs(rule({ id: 'l', match: { command: '\\bpush\\b(?!x)' }, cases: { fire: ['git push'], pass: ['ls'] } })).length, 1);
+  assert.equal(msgs(rule({ id: 'l', match: { command: '^git\\s+push(?![\\w-]).*\\bpush\\b' }, cases: { fire: ['git push origin push'], pass: ['ls'] } })).length, 1);
+  // `df -h` or `-m help` in a pass case is not a help case.
+  assert.equal(msgs(rule({ ...guard, cases: { fire: ['twg push --force'], pass: ['twg push', 'df -h', 'git commit -m help'] } })).length, 1);
+  // A scope that can't be read keeps the rule out, and nothing throws.
+  assert.deepEqual(msgs(rule({ ...guard, scope: { agent: '(' } })), []);
 });
 
 test('rule add refuses a rule with a lint finding; every pack rule is lint-clean', async () => {

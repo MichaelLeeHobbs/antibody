@@ -665,7 +665,7 @@ async function main() {
         say(`${f.length ? 'FAIL' : 'ok  '}  ${r.id}  (${(r.cases?.fire || []).length} fire, ${(r.cases?.pass || []).length} pass)`);
         for (const x of f) say(`        ${JSON.stringify(x)}`);
         // Listed, not failed: a rule already installed keeps working until the review narrows it.
-        for (const m of lint(r)) { linted++; say(`LINT  ${r.id}: ${m.message}`); }
+        for (const m of r.state === 'retired' ? [] : lint(r)) { linted++; say(`LINT  ${r.id}: ${m.message}`); }
       }
       if (linted) say(`${linted} lint findings above: they don't fail this run; rule add refuses the regex ones in a new rule.`);
       say(`${rules.length} rules, ${bad} failing`);
