@@ -462,9 +462,10 @@ export default [
     id: 'core.confirm-apply',
     tools: ['Bash', 'PowerShell'],
     action: 'ask',
-    message: "This applies a review patch that changes files outside antibody's own (its data folder and ~/.claude/bin), such as ~/.claude/CLAUDE.md, which shape every project. The person runs it, or says yes here after reading the diff.",
+    message: "This applies a review patch that changes files outside antibody's own data folder, such as ~/.claude/CLAUDE.md, which shape every project. The person runs it, or says yes here after reading the diff.",
     check(ctx) {
-      // Patches to antibody's own files are the review's to apply; only the others need a person.
+      // Patches to antibody's own files are the review's to apply, and `apply` turns one to someone
+      // else's script into a repo fix without writing it; only instruction files need a person.
       const person = [];
       for (const st of ctx.stages) {
         const i = antibodyAt(st);
