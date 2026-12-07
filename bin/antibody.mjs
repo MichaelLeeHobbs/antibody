@@ -9,7 +9,7 @@ import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, note
 import { friction } from '../lib/friction.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
-import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
+import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
@@ -152,6 +152,8 @@ function checkNewRule(r, rules) {
   const wrong = vet(r);
   if (wrong.length) fail(`${r.id}: ${wrong.join('\n')}`);
   if (!r.cases?.fire?.length || !r.cases?.pass?.length) fail(`${r.id}: give at least one "fire" and one "pass" case`);
+  const lints = lint(compile(r));
+  if (lints.length) fail(`${r.id}: ${lints.join('\n')}`);
 }
 
 // The permission entries antibody needs in ~/.claude/settings.json. No entry names the plugin's
@@ -653,13 +655,17 @@ async function main() {
     case 'test': {
       const { rules, errors } = await loadRules();
       let bad = errors.length;
+      let linted = 0;
       errors.forEach((e) => say(`FAIL  load: ${e}`));
       for (const r of rules) {
         const f = testRule(r);
         if (f.length) bad++;
         say(`${f.length ? 'FAIL' : 'ok  '}  ${r.id}  (${(r.cases?.fire || []).length} fire, ${(r.cases?.pass || []).length} pass)`);
         for (const x of f) say(`        ${JSON.stringify(x)}`);
+        // Listed, not failed: a rule already installed keeps working until the review narrows it.
+        for (const m of lint(r)) { linted++; say(`LINT  ${r.id}: ${m}`); }
       }
+      if (linted) say(`${linted} lint findings above: they don't fail this run, but rule add refuses them in a new rule.`);
       say(`${rules.length} rules, ${bad} failing`);
       process.exit(bad ? 1 : 0);
     }
