@@ -129,10 +129,19 @@ test('a path in another repository or a linked worktree is looked up in its own,
   const r = repo(t, ['src/lib/widget.js', 'packages/app/index.js']);
   const other = repo(t, ['lib/widget.js', 'README.md']);
   const plain = plainDir(t);
-  const run = (dir, ...args) => assert.equal(spawnSync('git', ['-C', dir, '-c', 'user.email=t@example.com', '-c', 'user.name=t', ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
+  const run = (dir, ...args) => assert.equal(spawnSync('git', ['-C', dir, '-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
   run(r.dir, 'commit', '-qm', 'first');
   const wt = join(scratch(t, 'wt'), 'wt');
   run(r.dir, 'worktree', 'add', '-q', '-b', 'side', wt);
+  // Claude Code puts a worktree inside the main checkout, under .claude/worktrees.
+  const nested = r.at('.claude', 'worktrees', 'inner');
+  run(r.dir, 'worktree', 'add', '-q', '-b', 'inner', nested);
+  assert.deepEqual(reals(find(join(nested, 'src', 'widget.js'), r.dir)), [real(join(nested, 'src', 'lib', 'widget.js'))], 'a worktree inside the working directory\'s checkout');
+  assert.deepEqual(reals(find(other.at('README.md', 'x', 'widget.js'), r.dir)), [real(other.at('lib', 'widget.js'))], 'a file on the way up is passed over');
+  if (process.platform === 'win32') {
+    const gitBash = (p) => p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
+    assert.deepEqual(reals(find(gitBash(other.at('src', 'widget.js')), r.dir)), [real(other.at('lib', 'widget.js'))], 'Git Bash\'s /c/ form');
+  }
   assert.equal(find(r.at('src', 'widget.js'), r.dir).length, 1, 'the control: asked for inside it, the name is found');
   // The working directory's repository would hand back its own copy, ranked first for its matching
   // trailing path: the wrong one.
