@@ -279,6 +279,26 @@ test('a rule on Grep\'s input denies that path in the main session and in a suba
   h.done();
 });
 
+test('a refusal names what was refused in the tool\'s own terms: the command on a shell, the call on a search or MCP tool', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  addRule(h, { id: 'grep.root', tools: ['Grep'], match: { input: { path: '^/$' } }, message: 'Not the whole disk.', cases: { fire: [{ input: { pattern: 'x', path: '/' } }], pass: [{ input: { pattern: 'x', path: 'src' } }] } });
+  addRule(h, { id: 'twg.force', match: { name: 'twg', hasFlag: '--force' }, message: 'Never force a push.', cases: { fire: ['twg push --force'], pass: ['twg push'] } });
+  addRule(h, { id: 'mcp.start', tools: ['mcp__*__start_session'], action: 'ask', match: {}, message: 'Starting a session.', cases: { fire: [{ tool: 'mcp__abc__start_session' }], pass: [{ tool: 'mcp__abc__list_sessions' }] } });
+  addRule(h, { id: 'twg.prod', action: 'ask', match: { name: 'twg', hasFlag: '--prod' }, message: 'This deploys to production.', cases: { fire: ['twg deploy --prod'], pass: ['twg deploy'] } });
+
+  assert.match(pre(h, 'Grep', { pattern: 'x', path: '/' }).permissionDecisionReason, /^antibody \[grep\.root\] Not the whole disk\. Take the alternative it names; don't reshape the call to get past the check\./);
+  assert.match(pre(h, 'Bash', { command: 'twg push --force' }).permissionDecisionReason, /^antibody \[twg\.force\] Never force a push\. Take the alternative it names; don't reshape the command to get past the check\./);
+  // An ask no person can answer is refused, and says what to hand the person instead.
+  const mcp = pre(h, 'mcp__abc__start_session', {}, { permission_mode: 'dontAsk' });
+  assert.equal(mcp.permissionDecision, 'deny');
+  assert.match(mcp.permissionDecisionReason, /stop and give the person the exact call \(the tool and its input\) so they can make it themselves\.$/);
+  const shell = pre(h, 'Bash', { command: 'twg deploy --prod' }, { permission_mode: 'dontAsk' });
+  assert.equal(shell.permissionDecision, 'deny');
+  assert.match(shell.permissionDecisionReason, /stop and give the person the exact change \(the full command, or the file and the edit\) so they can make it themselves\.$/);
+  h.done();
+});
+
 test('a hit on an Agent or MCP call keeps the prompt and the payload out of the log', () => {
   const h = tempHome();
   cli(h.env, 'init');

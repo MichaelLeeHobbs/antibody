@@ -183,11 +183,15 @@ async function pre(input) {
     }
   }
   const hso = { hookEventName: 'PreToolUse' };
+  // A refusal names what was refused in the tool's own terms: a search, an Agent or an MCP call has
+  // no command to reshape and no file to edit.
+  const shell = SHELLS.has(tool);
+  const exact = shell || WRITERS.has(tool) ? 'the exact change (the full command, or the file and the edit)' : 'the exact call (the tool and its input)';
   if (noPerson) {
     hso.permissionDecision = 'deny';
     hso.permissionDecisionReason =
       `antibody ${res.reason} This session runs in "${mode}" permission mode, where Claude Code settles an ask without showing it to a person, so antibody refuses it instead. ` +
-      "Don't retry it another way: stop and give the person the exact change (the full command, or the file and the edit) so they can make it themselves.";
+      `Don't retry it another way: stop and give the person ${exact} so they can make it themselves.`;
   } else if (stepAside) {
     res.notes.unshift(`antibody ${res.reason} In auto mode antibody leaves this to Claude Code's own permission checks.`);
   } else if (res.decision) {
@@ -195,11 +199,11 @@ async function pre(input) {
     hso.permissionDecisionReason =
       `antibody ${res.reason}` +
       (res.decision === 'deny'
-        ? ` Take the alternative it names; don't reshape the command to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
+        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
         : '');
   }
   // Only a shell command is rewritten: no other tool's input is ever changed.
-  const rewritten = SHELLS.has(tool) && res.command && hso.permissionDecision !== 'deny';
+  const rewritten = shell && res.command && hso.permissionDecision !== 'deny';
   if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
   const notes = [...res.notes];
   if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
@@ -217,8 +221,10 @@ async function pre(input) {
     const hints = real && hso.permissionDecision !== 'deny' ? res.hits.filter((h) => isHint(h) && worded(h) && firstUse(input, h.rule, h.shadow)) : [];
     for (const h of hints) logHit(h, h.shadow ? 'shadow' : 'hint');
     const given = hints.filter((h) => !h.shadow);
-    // Said and logged apart from a warn or rewrite on the same call, as the hint's own message.
-    const hint = tell(input, 'hint', given.map((h) => h.message).join('\n'), { rules: given.map((h) => h.rule.id) });
+    // Said and logged apart from a warn or rewrite on the same call. Each hint is one line that says
+    // what it is and which rule sent it: with no lead-in it reads as part of the tool's own result,
+    // and a session can't tell the rule to dispute.
+    const hint = tell(input, 'hint', given.map((h) => `antibody hint [${h.rule.id}]: ${h.message}`).join('\n'), { rules: given.map((h) => h.rule.id) });
     if (hint) hso.additionalContext = [hso.additionalContext, hint].filter(Boolean).join('\n');
   } catch {}
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });

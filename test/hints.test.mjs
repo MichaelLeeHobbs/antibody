@@ -10,6 +10,9 @@ import { compile, evaluate, makeContext, verdictOf, vet } from '../lib/rules.mjs
 
 const DAY = 864e5;
 const MSG = 'twg takes keys positionally: twg jira workitem get MED-1, with no --id.';
+// What a session is shown: the hook puts its lead-in and the rule's id before the message.
+const told = (id, message) => `antibody hint [${id}]: ${message}`;
+const SAID = told('twg.keys', MSG);
 const hintRule = (extra = {}) => ({ id: 'twg.keys', tools: ['Bash'], action: 'hint', match: { name: 'twg' }, message: MSG, cases: { fire: ['twg jira workitem get MED-1'], pass: ['ls -la'] }, ...extra });
 const denyForce = { id: 'twg.force', match: { name: 'twg', hasFlag: '--force' }, message: 'Never force a push.', cases: { fire: ['twg push --force'], pass: ['twg push'] } };
 const askProd = { id: 'twg.prod', action: 'ask', match: { name: 'twg', hasFlag: '--prod' }, message: 'This deploys to production.', cases: { fire: ['twg deploy --prod'], pass: ['twg deploy'] } };
@@ -34,11 +37,11 @@ const home = (...rules) => {
 test('a hint on a shell command name comes with the first such call in a session and under each new agent id, and never again there', () => {
   const h = home(hintRule());
   assert.equal(pre(h, 'Bash', { command: 'ls -la' }), null, 'another command is not its trigger');
-  assert.deepEqual(twg(h, undefined, { tool_use_id: 'c1' }), { hookEventName: 'PreToolUse', additionalContext: MSG }, 'the message alone, with no decision: the call runs');
+  assert.deepEqual(twg(h, undefined, { tool_use_id: 'c1' }), { hookEventName: 'PreToolUse', additionalContext: SAID }, 'one line, the lead-in and the rule id before the message, with no decision: the call runs');
   assert.equal(twg(h, 'jira workitem get MED-2'), null, 'not on the second call');
-  assert.equal(twg(h, undefined, { ...SUB, tool_use_id: 'c2' }).additionalContext, MSG, 'again under a new agent id');
+  assert.equal(twg(h, undefined, { ...SUB, tool_use_id: 'c2' }).additionalContext, SAID, 'again under a new agent id');
   assert.equal(twg(h, undefined, SUB), null, 'not on that agent\'s second call');
-  assert.equal(twg(h, undefined, { agent_id: 'a2', tool_use_id: 'c3' }).additionalContext, MSG);
+  assert.equal(twg(h, undefined, { agent_id: 'a2', tool_use_id: 'c3' }).additionalContext, SAID);
   assert.equal(twg(h), null, 'and the main session is still told once');
 
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule, e.agent_id, e.agent_type, e.call, e.message]), [
@@ -62,7 +65,7 @@ test('every hint has a marker of its own: ids that differ by case, past 80 chara
   assert.equal(cli(h.env, 'rule', 'add', f).code, 0);
   for (const id of ids) assert.match(cli(h.env, 'rule', 'promote', id).out, /shadow -> enforce/);
 
-  assert.equal(twg(h).additionalContext, ids.map((_, k) => `hint ${k}`).join('\n'), 'all six are delivered with the first call');
+  assert.equal(twg(h).additionalContext, ids.map((id, k) => told(id, `hint ${k}`)).join('\n'), 'all six are delivered with the first call');
   assert.equal(markers(h, 'test-session').length, 6);
   assert.equal(twg(h), null, 'and none again');
   h.done();
@@ -96,7 +99,7 @@ test('a hint with no message in a rule file written by hand spends no marker and
     hintRule({ id: 'twg.quiet', state: 'shadow', message: '' }),
     hintRule({ state: 'enforce' }),
   ]));
-  assert.deepEqual(twg(h), { hookEventName: 'PreToolUse', additionalContext: MSG }, 'only the hint that has words is delivered');
+  assert.deepEqual(twg(h), { hookEventName: 'PreToolUse', additionalContext: SAID }, 'only the hint that has words is delivered');
   assert.match(markers(h, 'test-session').join(' '), ONE_MARKER, 'and only it has a marker');
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule]), [['hint', 'twg.keys']]);
   assert.deepEqual(said(h).map(([what, , , rules]) => [what, rules]), [['hint', ['twg.keys']]]);
@@ -109,7 +112,7 @@ test('a call with no session id, and a dry run, get no hint and spend no marker'
   assert.equal(hook({ ...h.env, ANTIBODY_DRY_RUN: '1' }, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'twg jira workitem get MED-1' }) }), null, 'a dry run');
   assert.equal(existsSync(hintsDir(h)), false, 'no marker was written');
   assert.deepEqual(events(h.env, { all: true }), []);
-  assert.equal(twg(h).additionalContext, MSG, 'so the session\'s first real call still gets it');
+  assert.equal(twg(h).additionalContext, SAID, 'so the session\'s first real call still gets it');
   h.done();
 });
 
@@ -128,9 +131,9 @@ test('a hint with an empty match on another tool comes with the first call of th
   const tip = 'Grep takes a regex: escape a literal brace.';
   const h = home({ id: 'grep.tip', tools: ['Grep'], action: 'hint', match: {}, message: tip, cases: { fire: [{ input: { pattern: 'x' } }], pass: [{ tool: 'Glob', input: { pattern: '*' } }] } });
   assert.equal(pre(h, 'Glob', { pattern: '*' }), null);
-  assert.equal(pre(h, 'Grep', { pattern: 'a' }).additionalContext, tip);
+  assert.equal(pre(h, 'Grep', { pattern: 'a' }).additionalContext, told('grep.tip', tip));
   assert.equal(pre(h, 'Grep', { pattern: 'b' }), null);
-  assert.equal(pre(h, 'Grep', { pattern: 'a' }, SUB).additionalContext, tip);
+  assert.equal(pre(h, 'Grep', { pattern: 'a' }, SUB).additionalContext, told('grep.tip', tip));
   h.done();
 });
 
@@ -200,9 +203,9 @@ test('ten hook processes started together for one agent and one hint deliver it 
   assert.deepEqual(runs.map((r) => [r.code, r.err]), runs.map(() => [0, '']));
   const spoke = runs.filter((r) => r.out);
   assert.equal(spoke.length, 1, `${spoke.length} of 10 processes delivered the hint`);
-  assert.equal(JSON.parse(spoke[0].out).hookSpecificOutput.additionalContext, MSG);
+  assert.equal(JSON.parse(spoke[0].out).hookSpecificOutput.additionalContext, SAID);
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule, e.agent_id]), [['hint', 'twg.keys', 'a1']]);
-  assert.deepEqual(said(h), [['hint', MSG.length, 'a1', ['twg.keys']]]);
+  assert.deepEqual(said(h), [['hint', SAID.length, 'a1', ['twg.keys']]]);
   assert.match(markers(h, 'test-session-a1').join(' '), ONE_MARKER);
   h.done();
 });
@@ -231,7 +234,7 @@ test('with the marker path blocked the hint is skipped, and a deny, an ask, a re
   assert.ok(statSync(hintsDir(h)).isFile(), 'the hook left the blocked path alone');
   // The hint was live all along: with the path free it comes with the next call.
   rmSync(hintsDir(h));
-  assert.equal(twg(h, 'list --all').additionalContext, `${WARNED}\n${MSG}`);
+  assert.equal(twg(h, 'list --all').additionalContext, `${WARNED}\n${SAID}`);
   h.done();
 });
 
@@ -246,19 +249,19 @@ test('a hint is held back on a refused call, unmarked, and comes with the next m
   assert.equal(refused.additionalContext, undefined);
   assert.equal(existsSync(hintsDir(h)), false, 'nothing is marked');
   assert.deepEqual(events(h.env).map((e) => e.kind), ['block', 'block']);
-  assert.equal(twg(h, 'push').additionalContext, MSG, 'the next allowed call delivers it');
+  assert.equal(twg(h, 'push').additionalContext, SAID, 'the next allowed call delivers it');
   assert.equal(twg(h, 'push'), null);
 
   // An ask that stays an ask is not a refusal: the hint goes with it.
   assert.equal(twg(h, 'push --force', SUB).additionalContext, undefined);
   const asked = twg(h, 'deploy --prod', { ...SUB, permission_mode: 'default' });
   assert.equal(asked.permissionDecision, 'ask');
-  assert.equal(asked.additionalContext, MSG);
+  assert.equal(asked.additionalContext, SAID);
   // In auto mode the ask steps aside into a warning, and the hint follows it.
   const auto = twg(h, 'deploy --prod', { agent_id: 'a2', permission_mode: 'auto' });
   assert.equal(auto.permissionDecision, undefined);
   assert.match(auto.additionalContext, /^antibody \[twg\.prod\] /);
-  assert.ok(auto.additionalContext.endsWith(`\n${MSG}`), auto.additionalContext);
+  assert.ok(auto.additionalContext.endsWith(`\n${SAID}`), auto.additionalContext);
   assert.deepEqual(events(h.env).filter((e) => e.kind === 'hint').map((e) => e.agent_id), [undefined, 'a1', 'a2']);
   h.done();
 });
@@ -266,14 +269,14 @@ test('a hint is held back on a refused call, unmarked, and comes with the next m
 test('a delivery logs one hint event and its own said event; a warn on the same call logs its own', () => {
   const h = home(hintRule(), warnAll);
   const out = twg(h, 'list --all', { tool_use_id: 'both' });
-  assert.equal(out.additionalContext, `${WARNED}\n${MSG}`, 'the hint comes after the warn, as its message alone');
+  assert.equal(out.additionalContext, `${WARNED}\n${SAID}`, 'the hint comes after the warn, on a line of its own');
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule, e.call]), [['warn', 'twg.all', 'both'], ['hint', 'twg.keys', 'both']]);
-  assert.deepEqual(said(h), [['warn', WARNED.length, undefined, ['twg.all']], ['hint', MSG.length, undefined, ['twg.keys']]]);
+  assert.deepEqual(said(h), [['warn', WARNED.length, undefined, ['twg.all']], ['hint', SAID.length, undefined, ['twg.keys']]]);
   twg(h, 'list --all');
   assert.deepEqual(said(h).map((s) => s[0]), ['warn', 'hint', 'warn'], 'the second call says only the warn');
 
   const t4 = cli(h.env, 'friction').out.split('\n').find((l) => l.startsWith('- T4 '));
-  assert.ok(t4.includes(`hint 1x ${MSG.length}`), t4);
+  assert.ok(t4.includes(`hint 1x ${SAID.length}`), t4);
   assert.ok(t4.includes(`warn 2x ${2 * WARNED.length}`), t4);
   h.done();
 });
@@ -287,8 +290,8 @@ test('a shadow hint logs one shadow event per agent however many calls match, an
   assert.deepEqual(said(h), []);
   // A shadow marker is its own: once promoted, the hint still comes with the next call.
   cli(h.env, 'rule', 'promote', 'twg.keys');
-  assert.equal(twg(h).additionalContext, MSG);
-  assert.equal(twg(h, undefined, SUB).additionalContext, MSG);
+  assert.equal(twg(h).additionalContext, SAID);
+  assert.equal(twg(h, undefined, SUB).additionalContext, SAID);
   assert.equal(events(h.env).filter((e) => e.kind === 'shadow').length, 2);
   h.done();
 });
@@ -322,14 +325,14 @@ test('a SessionStart after a compaction or a clear removes the session\'s own ma
   writeFileSync(join(env.ANTIBODY_HOME, 'state', 'review.json'), JSON.stringify({ firstSeen: new Date(Date.now() - 3 * DAY).toISOString() }));
 
   for (const source of ['compact', 'clear']) {
-    assert.equal(twg(h).additionalContext, MSG);
-    assert.equal(twg(h, undefined, SUB)?.additionalContext, source === 'compact' ? MSG : undefined, 'a subagent is told once, whatever happens to its parent');
+    assert.equal(twg(h).additionalContext, SAID);
+    assert.equal(twg(h, undefined, SUB)?.additionalContext, source === 'compact' ? SAID : undefined, 'a subagent is told once, whatever happens to its parent');
     assert.equal(twg(h), null);
     assert.equal(start(source), null, `a ${source} start prints nothing`);
     assert.deepEqual(sessions(), [], `a ${source} start logs no session event`);
     assert.deepEqual(readdirSync(hintsDir(h)), ['test-session-a1'], 'the subagent\'s context was not the one that changed');
   }
-  assert.equal(twg(h).additionalContext, MSG, 'the hint is delivered again');
+  assert.equal(twg(h).additionalContext, SAID, 'the hint is delivered again');
   assert.equal(twg(h, undefined, SUB), null);
 
   // The same start with source "startup" does speak and is logged, and leaves the markers alone.
@@ -341,7 +344,7 @@ test('a SessionStart after a compaction or a clear removes the session\'s own ma
 
 test('a compact start whose session id is only dots removes no other session\'s markers and nothing else', () => {
   const h = home(hintRule());
-  assert.equal(twg(h).additionalContext, MSG);
+  assert.equal(twg(h).additionalContext, SAID);
   const state = join(h.env.ANTIBODY_HOME, 'state');
   writeFileSync(join(state, 'keep.json'), '{}');
   const compact = (session_id) => hook(h.env, { hook_event_name: 'SessionStart', session_id, cwd: '/repo', source: 'compact' });
@@ -352,20 +355,20 @@ test('a compact start whose session id is only dots removes no other session\'s 
   }
   // Such a session keeps its markers in a plain folder of its own, and a compaction clears just that.
   const odd = { session_id: '..' };
-  assert.equal(twg(h, undefined, odd).additionalContext, MSG);
+  assert.equal(twg(h, undefined, odd).additionalContext, SAID);
   assert.equal(twg(h, undefined, odd), null);
   assert.deepEqual(readdirSync(hintsDir(h)).sort(), ['__', 'test-session']);
   assert.equal(compact('..'), null);
   assert.deepEqual(readdirSync(hintsDir(h)), ['test-session']);
-  assert.equal(twg(h, undefined, odd).additionalContext, MSG);
+  assert.equal(twg(h, undefined, odd).additionalContext, SAID);
   assert.equal(twg(h), null);
   h.done();
 });
 
 test('hint marker folders older than the sweep\'s limit are removed with the old call markers', () => {
   const h = home(hintRule());
-  assert.equal(twg(h).additionalContext, MSG);
-  assert.equal(twg(h, undefined, SUB).additionalContext, MSG);
+  assert.equal(twg(h).additionalContext, SAID);
+  assert.equal(twg(h, undefined, SUB).additionalContext, SAID);
   const old = new Date(Date.now() - 3 * DAY);
   utimesSync(join(hintsDir(h), 'test-session-a1'), old, old);
   // The sweep runs on one shell call in twenty. This makes the next call that one.
