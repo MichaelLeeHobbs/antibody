@@ -10,8 +10,15 @@ export const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 export const HOOK = join(ROOT, 'hooks', 'hook.mjs');
 export const CLI = join(ROOT, 'bin', 'antibody.mjs');
 
+// A failed assertion never reaches h.done(), so every folder is also removed when the process exits.
+const made = new Set();
+process.on('exit', () => {
+  for (const dir of made) try { rmSync(dir, { recursive: true, force: true }); } catch {}
+});
+
 export function tempHome() {
   const dir = mkdtempSync(join(tmpdir(), 'antibody-test-'));
+  made.add(dir);
   return { dir, env: { ...process.env, ANTIBODY_HOME: join(dir, 'antibody'), CLAUDE_CONFIG_DIR: join(dir, 'claude'), CLAUDE_PLUGIN_ROOT: ROOT, ANTIBODY_DRY_RUN: '', ANTIBODY_UPDATE_URL: 'http://127.0.0.1:9/plugin.json', ANTIBODY_NO_UPDATE_CHECK: '', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '', ANTIBODY_SCHEDULE_JOBS: '[]' }, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
