@@ -16,7 +16,7 @@ So:
 - **Healing needs no person.** The person often doesn't use the tools Claude fails with, so a fix waiting on their approval is a fix that never lands. When a fix needs code in antibody's own files (a local guard, an agent helper in `~/.claude/bin`), the healer writes a patch and applies it itself with `apply`, which backs the files up, runs `antibody test` and the patch's own checks, and puts everything back if they get worse. That keeps the risk of unattended code (it learns from untrusted event text) bounded by evidence instead of by a person who lacks context. Changes outside antibody's files (`~/.claude/CLAUDE.md`, settings, permissions) still go to a person.
 - **Local knowledge stays local.** Tool traps for one person's tools and hosts live in their data folder (`learned.md`, local rules, guards). The plugin ships only generic rules.
 - **Evidence gates every rule.** New rules start in shadow. Promotion needs hits across sessions with none disputed, every case passing, and a clean replay against logged traffic.
-- **Status is computed** from recurrence after the fix.
+- **Status is computed** from recurrence after the fix. Recurrence is a `failure`, `timeout`, `stall` or `interrupt` that matches the issue, or a matching event of a kind its `when.kind` names. A rule acting on the call (a block, ask, warn, shadow hit or rewrite) is the fix working, and otherwise every issue with a rule would read as recurring.
 - **"What worked next" is data.** After a failure, the next similar successful call in the session is logged as a recovery: the fix, written by the model that hit the problem.
 
 ## Stalls
