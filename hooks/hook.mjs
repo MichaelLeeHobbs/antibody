@@ -101,11 +101,17 @@ function tell(input, what, text, extra = {}) {
   return text;
 }
 
+// A marker that can't be reached (the state folder is blocked) costs the call's run time in the log,
+// never the failure's own log entry or the fix it hands back.
 function startedAt(input) {
-  const f = callFile(input);
-  const m = readJson(f);
-  try { rmSync(f, { force: true }); } catch {}
-  return m ? m.ts : null;
+  try {
+    const f = callFile(input);
+    const m = readJson(f);
+    try { rmSync(f, { force: true }); } catch {}
+    return m ? m.ts : null;
+  } catch {
+    return null;
+  }
 }
 
 // Old markers are swept now and then: those of calls that never reported back, and the hint markers
@@ -216,8 +222,9 @@ async function pre(input) {
 }
 
 function remember(input, ev, known) {
-  // Watch the next few calls in this session for the one that worked. ev is the redacted copy.
-  writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow }));
+  // Watch the next few calls in this session for the one that worked. ev is the redacted copy. A
+  // watch that can't be written costs the recovery prompt, never what the failure hands back.
+  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow })); } catch {}
 }
 
 const isNote = (line) => line.includes('"kind":"note"');
