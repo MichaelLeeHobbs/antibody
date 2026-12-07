@@ -139,7 +139,7 @@ test('session start reminds about an overdue review, in three sessions a day', (
 test('bug drafts a report without home paths, and submit needs a title and a person', () => {
   const h = tempHome();
   cli(h.env, 'init');
-  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: `cat ${homedir()}/secret-project/x.txt` }), error: 'Exit code 1\nno such file' });
+  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: `cat ${homedir()}/secret-project/x.txt` }, { agent_id: 'agent-7', agent_type: 'private-project-agent' }), error: 'Exit code 1\nno such file' });
   const id = events(h.env).at(-1).id;
   const out = join(h.dir, 'bug.md');
   const r = cli(h.env, 'bug', '--event', id, '--out', out);
@@ -150,6 +150,7 @@ test('bug drafts a report without home paths, and submit needs a title and a per
   assert.match(draft, /~\/secret-project/);
   assert.ok(!draft.includes(homedir()) && !draft.includes(homedir().replace(/\\/g, '/')), 'no home folder');
   assert.doesNotMatch(draft, /test-session/, 'no session id');
+  assert.doesNotMatch(draft, /private-project-agent/, 'no agent type: a custom agent\'s name is the person\'s own text');
   assert.match(cli(h.env, 'bug', '--submit', out).err, /--title/);
   const pre = hook(h.env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: `antibody bug --submit ${out} --title x` }, { permission_mode: 'auto' }) });
   assert.equal(pre.permissionDecision, undefined, 'auto mode leaves it to Claude Code, which sees the approval in chat');

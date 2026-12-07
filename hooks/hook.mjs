@@ -1,4 +1,5 @@
-// antibody's one hook entry point, for SessionStart, PreToolUse, PostToolUse, PostToolUseFailure and Stop.
+// antibody's one hook entry point, for SessionStart, SubagentStart, PreToolUse, PostToolUse,
+// PostToolUseFailure, Stop and SubagentStop.
 // It must never break a session: every error is swallowed and the hook exits 0, which lets the
 // call through.
 import { spawn } from 'node:child_process';
@@ -6,7 +7,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync 
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { PLUGIN_ROOT, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
+import { PLUGIN_ROOT, config, ensureDir, lastReview, learnedText, paths } from '../lib/config.mjs';
 import { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } from '../lib/events.mjs';
 import { evaluate, loadRules, makeContext } from '../lib/rules.mjs';
 import { findMatches, listIssues } from '../lib/issues.mjs';
@@ -34,11 +35,16 @@ const callId = (input) => safe(input.tool_use_id || createHash('sha1').update(JS
 const who = (input) => safe(input.session_id) + (input.agent_id ? `-${safe(input.agent_id)}` : '');
 const callFile = (input) => stateFile('calls', `${safe(input.session_id)}-${callId(input)}.json`);
 
+// Every event says where it came from: the session, the subagent and its type, and the call. A field
+// the hook input lacks is left out, so `call` is always the hook's own tool_use_id (never callId()'s
+// hash) and joins a rule hit, a failure and what antibody said about the same call.
+const log = (input, event) => append({ kind: event.kind, session_id: input.session_id, agent_id: input.agent_id, agent_type: input.agent_type || undefined, call: input.tool_use_id || undefined, ...event });
+
 // Everything antibody says to the model is logged as a `said` event: which message, how long, and to
 // which agent. `antibody friction` adds these up, so what a session pays for antibody is measured
 // from the log and not guessed from the wording of transcripts.
 function tell(input, what, text, extra = {}) {
-  if (text && isRealTraffic(input)) append({ kind: 'said', what, chars: text.length, session_id: input.session_id, agent_id: input.agent_id, ...extra });
+  if (text && isRealTraffic(input)) log(input, { kind: 'said', what, chars: text.length, ...extra });
   return text;
 }
 
@@ -87,7 +93,7 @@ async function pre(input) {
   if (real) {
     for (const h of res.hits) {
       const kind = h.shadow ? 'shadow' : h.action === 'deny' || (h.action === 'ask' && noPerson) ? 'block' : h.action === 'ask' && stepAside ? 'warn' : h.action;
-      append({ kind, session_id: input.session_id, agent_id: input.agent_id, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file: ctx.filePath || undefined, message: h.message, to: h.command });
+      log(input, { kind, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file: ctx.filePath || undefined, message: h.message, to: h.command });
     }
   }
   const hso = { hookEventName: 'PreToolUse' };
@@ -136,12 +142,12 @@ function failure(input) {
   const text = errorText(input);
   const started = SHELLS.has(tool) ? startedAt(input) : null;
   const ranMs = started ? Date.now() - started : undefined;
-  const base = { session_id: input.session_id, agent_id: input.agent_id, cwd: input.cwd, tool, input: input.tool_input, command, ranMs };
+  const base = { cwd: input.cwd, tool, input: input.tool_input, command, ranMs };
   // The person pressed stop: a long-running shell call that gets stopped is usually a stall. It still
   // goes through recall, so an issue with when.kind "interrupt" hands back its fix.
   const interrupt = Boolean(input.is_interrupt);
   const kind = interrupt ? 'interrupt' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
-  const ev = append(interrupt ? { ...base, kind, signature: signature(tool, command, 'interrupted') } : { ...base, kind, error: text, signature: signature(tool, command, text) });
+  const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text) });
   if (kind === 'noise') return;
   const hits = findMatches(ev);
   if (!interrupt) remember(input, ev, hits.length > 0);
@@ -199,7 +205,7 @@ function stalePlan(input, tool, command) {
   const told = p.toldAt ? p.told || 1 : 0;
   if (told && now - p.toldAt < limit * 2 ** (told - 1)) return null;
   const mins = Math.round((now - p.ts) / 60000);
-  const ev = append({ kind: 'stale-plan', session_id: input.session_id, cwd: input.cwd, tool, command, staleMs: now - p.ts, told: told + 1, signature: signature(tool, command, 'stale-plan') });
+  const ev = log(input, { kind: 'stale-plan', cwd: input.cwd, tool, command, staleMs: now - p.ts, told: told + 1, signature: signature(tool, command, 'stale-plan') });
   writeFileSync(f, JSON.stringify({ ...p, toldAt: now, told: told + 1, toldId: ev.id }));
   return (
     `antibody: your task list hasn't changed in ${mins} min, and this call was ${what}. The person follows progress on that list, not in chat. ` +
@@ -218,7 +224,7 @@ async function post(input) {
     const f = planFile(input);
     const p = readJson(f);
     // The list changed after a reminder: logged, so the share of reminders that worked can be counted.
-    if (p?.toldId) append({ kind: 'plan-update', session_id: input.session_id, cwd: input.cwd, tool, after: p.toldId, afterMs: Date.now() - p.toldAt });
+    if (p?.toldId) log(input, { kind: 'plan-update', cwd: input.cwd, tool, after: p.toldId, afterMs: Date.now() - p.toldAt });
     writeFileSync(f, JSON.stringify({ ts: Date.now() }));
     return;
   }
@@ -227,7 +233,7 @@ async function post(input) {
     if (stale) context.push(tell(input, 'stale-plan', stale));
     const started = startedAt(input);
     const ranMs = started ? Date.now() - started : null;
-    if (ranMs && ranMs > config().slowMs && !ti.run_in_background) append({ kind: 'slow', session_id: input.session_id, agent_id: input.agent_id, cwd: input.cwd, tool, command: ti.command, ranMs, signature: signature(tool, ti.command, 'slow') });
+    if (ranMs && ranMs > config().slowMs && !ti.run_in_background) log(input, { kind: 'slow', cwd: input.cwd, tool, command: ti.command, ranMs, signature: signature(tool, ti.command, 'slow') });
     if (ti.run_in_background) {
       const resp = typeof input.tool_response === 'string' ? input.tool_response : JSON.stringify(input.tool_response ?? '');
       const id = resp.match(BG_ID)?.[1];
@@ -240,7 +246,7 @@ async function post(input) {
       // m.command was redacted when saved; compare like with like.
       const now = redact(ti.command);
       if (head(now) === head(m.command) && now !== m.command) {
-        append({ kind: 'recovery', session_id: input.session_id, agent_id: input.agent_id, cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
+        log(input, { kind: 'recovery', cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
         // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.
         if (!m.known && !answered([m.event])) {
@@ -260,7 +266,7 @@ async function post(input) {
     const bgf = id ? join(paths().state, 'bg', `${safe(id)}.json`) : null;
     const bg = bgf ? readJson(bgf) : null;
     if (bgf) try { rmSync(bgf, { force: true }); } catch {}
-    const ev = append({ kind: 'stall', session_id: input.session_id, agent_id: input.agent_id, cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, signature: signature('Bash', bg?.command, 'stall') });
+    const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, signature: signature('Bash', bg?.command, 'stall') });
     context.push(tell(
       input,
       'stall',
@@ -344,7 +350,8 @@ function sessionStart(input) {
   // had a failure. It comes after the notices, which tell a fresh install from an older one by
   // whether the log exists yet, and an install that was never set up logs nothing.
   const setUp = existsSync(paths().home);
-  if (setUp && isRealTraffic(input)) append({ kind: 'session', session_id: input.session_id, cwd: input.cwd, source: input.source });
+  // `learned` is how many characters of learned.md this session starts with.
+  if (setUp && isRealTraffic(input)) log(input, { kind: 'session', cwd: input.cwd, source: input.source, learned: learnedText().length });
   const text = msgs.filter(Boolean).join('\n');
   // The CLI shows systemMessage, but the desktop app doesn't, so Claude gets the text too and passes it on.
   if (text) out({
@@ -353,10 +360,18 @@ function sessionStart(input) {
   });
 }
 
+// A subagent started. Only logged, so `antibody friction` can count subagent starts by type: nothing
+// is said at spawn, where text would be one more always-loaded list. Like a session start, an install
+// that was never set up logs nothing.
+function agentStart(input) {
+  if (existsSync(paths().home) && isRealTraffic(input)) log(input, { kind: 'agent' });
+}
+
 try {
   const input = JSON.parse(readFileSync(0, 'utf8') || '{}');
   const event = input.hook_event_name || process.argv[2];
   if (event === 'SessionStart') sessionStart(input);
+  else if (event === 'SubagentStart') agentStart(input);
   else if (event === 'PreToolUse') await pre(input);
   else if (event === 'PostToolUseFailure') failure(input);
   else if (event === 'PostToolUse') await post(input);

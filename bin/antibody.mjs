@@ -808,7 +808,8 @@ function bugDraft(eventId, issueId, outFile) {
   p('```');
   if (eventId) {
     const e = readEvents().find((x) => x.id === eventId) || fail(`No event ${eventId}`);
-    const { session_id, cwd, ...keep } = e;
+    // An agent type can be a custom agent's name, which is the person's own text like the folder is.
+    const { session_id, cwd, agent_type, ...keep } = e;
     p('');
     p(`## Event ${e.id}`);
     p('');
