@@ -4,7 +4,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileS
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, pluginDisabled, updateUserConfig } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, pluginDisabled, readUserConfig, updateUserConfig } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, scrub, signature } from '../lib/events.mjs';
 import { crashes, friction } from '../lib/friction.mjs';
@@ -144,7 +144,7 @@ function saveRuleState(id, state) {
   }
   // Shipped rules and local guards keep their files; their state lives in config.json.
   try {
-    updateUserConfig((c) => { c.ruleState = { ...(c.ruleState || {}), [id]: state }; });
+    updateUserConfig((c) => { c.ruleState = { ...(isObject(c.ruleState) ? c.ruleState : {}), [id]: state }; });
   } catch (e) {
     fail(e.message);
   }
@@ -300,13 +300,17 @@ async function main() {
       const bad = (s) => { problems.push(s); say(`FAIL  ${s}`); };
       Number(process.versions.node.split('.')[0]) >= 18 ? ok(`node ${process.versions.node}`) : bad(`node ${process.versions.node}: antibody needs 18 or later`);
       existsSync(p.home) ? ok(`data folder ${p.home}`) : bad(`no data folder; run: ${CLI} init`);
-      try { if (existsSync(p.config)) JSON.parse(readText(p.config)); ok('config.json parses'); } catch (e) { bad(`config.json: ${e.message}`); }
+      const cfg = readUserConfig(p.config).problems;
+      cfg.length ? cfg.forEach((s) => bad(s)) : ok('config.json parses');
       existsSync(join(PLUGIN_ROOT, 'hooks', 'hooks.json')) ? ok(`plugin at ${PLUGIN_ROOT}`) : bad(`no hooks/hooks.json under ${PLUGIN_ROOT}`);
       const { rules, errors } = await loadRules();
       errors.forEach((e) => bad(e));
       ok(`${rules.length} rules loaded (packs: ${config().packs.join(', ')})`);
       const failing = rules.map((r) => [r, testRule(r)]).filter(([, f]) => f.length);
       failing.length ? failing.forEach(([r, f]) => bad(`rule ${r.id}: ${f.length} case(s) fail; run: ${CLI} test`)) : ok('every rule passes its own cases');
+      // A WARN, not a FAIL: the review runs doctor first and stops on a failure, and the review is
+      // what would fix the rule.
+      for (const r of rules.filter((x) => x.source === 'local')) for (const w of vet(r)) say(`WARN  rule ${r.id} in rules/${r.file}: ${w}; fix the file (antibody test fails it until then)`);
       const untested = rules.filter((r) => !(r.cases?.fire || []).length);
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
       if (pluginDisabled()) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
@@ -751,6 +755,15 @@ async function main() {
       let bad = errors.length;
       errors.forEach((e) => say(`FAIL  load: ${e}`));
       for (const r of rules) {
+        // A rule file written by hand or by `apply` never went through `rule add`'s check, and a key
+        // compile() ignores leaves the rule matching more than its author meant. It fails here, so
+        // `apply` rolls back a proposal that brings one in (decided on #47); doctor only warns.
+        const wrong = r.source === 'local' ? vet(r) : [];
+        if (wrong.length) {
+          bad++;
+          for (const w of wrong) say(`FAIL  ${r.id}  ${w}`);
+          continue;
+        }
         const f = testRule(r);
         if (f.length) bad++;
         say(`${f.length ? 'FAIL' : 'ok  '}  ${r.id}  (${(r.cases?.fire || []).length} fire, ${(r.cases?.pass || []).length} pass)`);
@@ -778,8 +791,7 @@ async function main() {
       const now = (await loadRules()).rules;
       if (before) {
         // The snapshot's own config.json says which rules were retired or demoted then, not today's.
-        let then = {};
-        try { then = JSON.parse(readText(join(before, 'config.json'))); } catch {}
+        const then = readUserConfig(join(before, 'config.json')).user;
         const old = (await loadRules({ packs: then.packs || config().packs, rulesDir: join(before, 'rules'), guardsDir: join(before, 'guards'), ruleState: then.ruleState || {} })).rules;
         let changed = 0;
         for (const e of uniq) {
