@@ -275,7 +275,8 @@ test('a path outside the working directory\'s repository is never looked at on d
     seen.push(p);
     return false;
   };
-  for (const missing of ['Z:/share/widget.js', '/mnt/gone/widget.js']) assert.deepEqual(suggest(missing, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk, platform: 'win32' }), [], missing);
+  // Only the walk, a child process under the limit, may look; here it finds no folder of the path's own.
+  for (const missing of ['Z:/share/widget.js', '/mnt/gone/widget.js']) assert.deepEqual(suggest(missing, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk, walk: () => ({ there: false, parent: '' }), platform: 'win32' }), [], missing);
   assert.deepEqual(seen, []);
   suggest(`${TOP}/widget.js`, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk });
   assert.equal(seen[0], `${TOP}/widget.js`, 'the control: inside the repository the asked path is checked first');
