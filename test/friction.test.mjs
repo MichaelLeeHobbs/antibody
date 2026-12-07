@@ -70,7 +70,10 @@ test('friction: every number comes out of the event log as the hill-climb define
   assert.equal(m.t4.chars, 200 * 3 + 100 + 300 + 500 + 150);
   assert.equal(m.t4.perSession, 1650 / 4);
   assert.deepEqual(m.t4.what['stale-plan'], { n: 3, chars: 600 });
-  assert.deepEqual(m.t5, { refusals: 100, stopBlocks: 25, notes: 75 });
+  assert.deepEqual(m.t5, { refusals: 100, stopBlocks: 25, notes: 75, stopYield: { fixed: 0, of: 1 } }, 'the one Stop block listed f5, which got no fix note');
+  const fixedLog = [...sample(), ev('note', 1, { type: 'fix', after: 'f5', text: 'use curl y' })];
+  assert.deepEqual(measure(fixedLog, { rules: [denyBad], issues: [issue], days: 7, now: NOW }).t5.stopYield, { fixed: 1, of: 1 });
+  assert.match(format(m), /Stop blocks that got a fix note for a call they listed: 0 of 1/);
   assert.deepEqual(m.t6, { messages: 25, rewrites: 50 });
   assert.deepEqual(m.g1, { refused: 1, of: 2 }, 'G1 reads the whole log, not just the window');
   assert.deepEqual(m.g2, { recalled: 1, of: 2 });
@@ -440,7 +443,8 @@ test('the agent type, a subagent start and learned.md change nothing a session i
   writeFileSync(join(after.env.ANTIBODY_HOME, 'learned.md'), LEARNED);
   const b = drive(after.env, { sub: { agent_type: 'Explore' }, spawned: true });
 
-  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'rewrite', 'failure', 'recovery', 'stall', 'stop'], 'the run says something at every step that can');
+  // No Stop block: the run's one failure recovered, and its recovery prompt already asked.
+  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'rewrite', 'failure', 'recovery', 'stall'], 'the run says something at every step that can');
   assert.deepEqual(b.said, a.said);
   assert.deepEqual(b.outs, a.outs);
   assert.equal(b.all.filter((e) => e.kind === 'agent').length, 2, 'the second run did log its subagent starts');
