@@ -2,7 +2,7 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
-## Unreleased
+## 0.11.1 (2026-12-07)
 
 - **antibody keeps its helper scripts in its own data folder, not the shared `~/.claude/bin`** ([#104](https://github.com/MichaelLeeHobbs/antibody/issues/104)). The review patched the helper scripts its rules and `learned.md` lines send sessions to in `~/.claude/bin`, a folder the person and other plugins use too. A script of the same name there could overwrite antibody's fix or be overwritten by it, and a cleanup of that folder left every rule naming it pointing at nothing, with no sign why. Now:
   - **Helpers live in the data folder's `bin/`** (`~/.claude/antibody/bin`), and rules, hints, issue fixes and `learned.md` lines name them by that path. A proposal names one as `bin/<name>`, and its checks run it from there. `rule add` refuses a rule that names a script in `~/.claude/bin`.
