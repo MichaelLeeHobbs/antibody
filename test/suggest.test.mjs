@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join } from 'node:path';
-import { call, cli, events, hook, tempHome } from './helpers.mjs';
+import { basename, dirname, isAbsolute, join } from 'node:path';
+import { ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { format, measure } from '../lib/friction.mjs';
-import { MISSING, git, suggest } from '../lib/suggest.mjs';
+import { MISSING, git, look, suggest } from '../lib/suggest.mjs';
 
 // A temp folder that goes when the test ends, passed or failed.
 function scratch(t, name) {
@@ -109,7 +109,7 @@ test('not a repository, and no match: nothing is suggested', (t) => {
   assert.equal(find(r.at('widget.js'), r.dir).length, 1, 'the control: the name is found where it is tracked');
   assert.deepEqual(find(join(plain, 'src', 'widget.js'), plain), []);
   assert.deepEqual(find(r.at('gadget.js'), r.dir), []);
-  assert.deepEqual(find(r.at('widget.js'), join(r.dir, 'no-such-folder')), [], 'a working directory that is gone');
+  assert.equal(find(r.at('widget.js'), join(r.dir, 'no-such-folder')).length, 1, 'a working directory that is gone: the path\'s own repository answers');
   assert.deepEqual(find(r.at('widget.js'), undefined), []);
   assert.deepEqual(find('', r.dir), []);
   // A path that ends in . or .. names no file: git is not asked. Written out, not joined: join()
@@ -125,23 +125,57 @@ test('not a repository, and no match: nothing is suggested', (t) => {
   assert.ok(calls > 0, 'the control: for a name, git is asked');
 });
 
-test('a path asked for outside the working directory\'s repository gets nothing from it', (t) => {
+test('a path in another repository or a linked worktree is looked up in its own, never in the working directory\'s', (t) => {
   const r = repo(t, ['src/lib/widget.js', 'packages/app/index.js']);
-  const other = repo(t, ['README.md']);
+  const other = repo(t, ['lib/widget.js', 'README.md']);
   const plain = plainDir(t);
+  const run = (dir, ...args) => assert.equal(spawnSync('git', ['-C', dir, '-c', 'user.email=t@example.com', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' }).status, 0, args.join(' '));
+  run(r.dir, 'commit', '-qm', 'first');
+  const wt = join(scratch(t, 'wt'), 'wt');
+  run(r.dir, 'worktree', 'add', '-q', '-b', 'side', wt);
+  // Claude Code puts a worktree inside the main checkout, under .claude/worktrees.
+  const nested = r.at('.claude', 'worktrees', 'inner');
+  run(r.dir, 'worktree', 'add', '-q', '-b', 'inner', nested);
+  assert.deepEqual(reals(find(join(nested, 'src', 'widget.js'), r.dir)), [real(join(nested, 'src', 'lib', 'widget.js'))], 'a worktree inside the working directory\'s checkout');
+  assert.deepEqual(reals(find(other.at('README.md', 'x', 'widget.js'), r.dir)), [real(other.at('lib', 'widget.js'))], 'a file on the way up is passed over');
+  if (process.platform === 'win32') {
+    const gitBash = (p) => p.replace(/\\/g, '/').replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
+    assert.deepEqual(reals(find(gitBash(other.at('src', 'widget.js')), r.dir)), [real(other.at('lib', 'widget.js'))], 'Git Bash\'s /c/ form');
+  }
   assert.equal(find(r.at('src', 'widget.js'), r.dir).length, 1, 'the control: asked for inside it, the name is found');
-  // Another checkout would get this repository's copy, ranked first for its matching trailing path.
-  assert.deepEqual(find(other.at('src', 'lib', 'widget.js'), r.dir), [], 'another repository');
-  assert.deepEqual(find(join(plain, 'widget.js'), r.dir), [], 'no repository');
-  assert.deepEqual(find(`${r.dir}/../elsewhere/widget.js`, r.dir), [], 'out through ..');
-  assert.deepEqual(find('../../../widget.js', r.at('packages', 'app')), [], 'a relative path that climbs out');
-  assert.equal(find('../../widget.js', r.at('packages', 'app')).length, 1, 'and one that stays inside');
+  // The working directory's repository would hand back its own copy, ranked first for its matching
+  // trailing path: the wrong one.
+  assert.deepEqual(reals(find(other.at('src', 'lib', 'widget.js'), r.dir)), [real(other.at('lib', 'widget.js'))], 'another repository');
+  assert.deepEqual(reals(find(join(wt, 'src', 'widget.js'), r.dir)), [real(join(wt, 'src', 'lib', 'widget.js'))], 'a linked worktree of the same repository');
+  assert.deepEqual(reals(find(r.at('widget.js'), wt)), [real(r.at('src', 'lib', 'widget.js'))], 'and the other way round');
+  assert.deepEqual(reals(find(`../${basename(other.dir)}/src/widget.js`, r.dir)), [real(other.at('lib', 'widget.js'))], 'a relative path that climbs into another repository');
+  assert.deepEqual(find(join(plain, 'deep', 'er', 'widget.js'), r.dir), [], 'no repository');
+  assert.deepEqual(find(`${r.dir}/../elsewhere/widget.js`, r.dir), [], 'out through .. to no repository');
+  assert.deepEqual(find('../../widget.js', r.at('packages', 'app')).length, 1, 'a relative path that stays inside');
   // git names the top level by its real path. A working directory that reaches it another way, here
   // through a prefix git does not print, still counts as inside.
   const linked = (args) => (args.includes('rev-parse') ? '/real/disk/repo\napp/\n' : 'src/lib/widget.js\0');
   const there = '/real/disk/repo/src/lib/widget.js';
-  assert.deepEqual(suggest('/link/repo/app/widget.js', '/link/repo/app', { run: linked, exists: onDisk(there) }), [there]);
-  assert.deepEqual(suggest('/link/other/widget.js', '/link/repo/app', { run: linked, exists: onDisk(there) }), []);
+  assert.deepEqual(suggest('/link/repo/app/widget.js', '/link/repo/app', { run: linked, exists: onDisk(there), walk: () => null }), [there]);
+  assert.deepEqual(suggest('/link/other/widget.js', '/link/repo/app', { run: linked, exists: onDisk(there), walk: () => null }), [], 'outside, with no folder of its own found');
+});
+
+test('the walk to a path outside the repository runs under the time limit, so a drive that does not answer costs only that', () => {
+  const run = fakeGit(['src/lib/widget.js']);
+  const limits = [];
+  const hung = (p, ms) => {
+    limits.push(ms);
+    return null;
+  };
+  const t0 = Date.now();
+  assert.deepEqual(suggest('Z:/share/widget.js', TOP, { run, exists: () => { throw new Error('the disk is never asked'); }, walk: hung, limit: 500, platform: 'win32' }), []);
+  assert.ok(Date.now() - t0 < 500);
+  assert.equal(limits.length, 1);
+  assert.ok(limits[0] > 0 && limits[0] <= 500, `the walk gets what is left: ${limits}`);
+  // The real walk is a child process: one that outlives its limit is stopped, and gives nothing.
+  assert.equal(look(TOP, 1), null, 'one millisecond is too short to start Node');
+  assert.deepEqual(look(join(ROOT, 'no-such', 'file.js'), 60000), { there: false, parent: ROOT });
+  assert.deepEqual(look(join(ROOT, 'package.json'), 60000), { there: true, parent: '' });
 });
 
 test('a network path on Windows is not looked at, and a tracked name with a line break in it is not handed back', () => {
@@ -241,7 +275,8 @@ test('a path outside the working directory\'s repository is never looked at on d
     seen.push(p);
     return false;
   };
-  for (const missing of ['Z:/share/widget.js', '/mnt/gone/widget.js']) assert.deepEqual(suggest(missing, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk, platform: 'win32' }), [], missing);
+  // Only the walk, a child process under the limit, may look; here it finds no folder of the path's own.
+  for (const missing of ['Z:/share/widget.js', '/mnt/gone/widget.js']) assert.deepEqual(suggest(missing, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk, walk: () => ({ there: false, parent: '' }), platform: 'win32' }), [], missing);
   assert.deepEqual(seen, []);
   suggest(`${TOP}/widget.js`, TOP, { run: fakeGit(['src/lib/widget.js']), exists: disk });
   assert.equal(seen[0], `${TOP}/widget.js`, 'the control: inside the repository the asked path is checked first');
