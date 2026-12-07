@@ -1,17 +1,21 @@
 #!/usr/bin/env node
 // antibody's command line. Run with no arguments for the list of commands.
-import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, pluginDisabled, updateUserConfig } from '../lib/config.mjs';
+import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, scrub, signature } from '../lib/events.mjs';
-import { friction } from '../lib/friction.mjs';
+import { crashes, friction } from '../lib/friction.mjs';
+import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
+import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -22,6 +26,8 @@ const opt = (name, dflt = null) => {
   const i = args.indexOf(name);
   if (i < 0) return dflt;
   const v = args[i + 1];
+  // A flag given last, with no value, would read as absent and the command would do something else.
+  if (v === undefined) fail(`${name} needs a value. antibody help lists every command and its options.`);
   args.splice(i, 2);
   return v;
 };
@@ -61,6 +67,20 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   bug --submit <file> --title <title>   file the draft on GitHub with gh. A person asks for this;
                                         antibody asks them before it runs (in auto mode,
                                         Claude Code's own permission checks decide)
+  share [--days N] [--out <file>]       draft a field report for antibody's maintainer: how well it
+                                        worked here over the last N days (default 7), the rules it
+                                        used most, the problems your sessions ran into, and what in
+                                        antibody isn't working. It names your local rules and issues
+  share --submit <file> --as <login>    send the draft as a public issue on antibody's repository
+                                        from your GitHub account, with gh; <login> must be the account
+                                        gh is signed in as. Only the person runs this: a session that
+                                        can't ask them is refused
+  share --on | --off                    turn the weekly ask to send a field report on (only the
+                                        person: a session that can't ask them is refused) or off
+                                        (anyone, any time). It asks only when there is something
+                                        to report, first 7 days after --on
+  share --question                      the one question whether to turn the weekly ask on: printed
+                                        once per data folder, and only if you haven't answered
   note [<event id> | --rule <rule id>] [--type fix|test|intended] <text...>
                                         answer a failure, stall or block: what fixed (or caused) it
                                         (fix, the default), or that it was a test, lint or typecheck
@@ -123,15 +143,13 @@ function saveRuleState(id, state) {
     return `rules/${basename(f)}`;
   }
   // Shipped rules and local guards keep their files; their state lives in config.json.
-  const file = paths().config;
-  const c = existsSync(file) ? JSON.parse(readText(file)) : {};
-  c.ruleState = { ...(c.ruleState || {}), [id]: state };
-  writeFileSync(file, JSON.stringify(c, null, 2) + '\n');
+  try {
+    updateUserConfig((c) => { c.ruleState = { ...(c.ruleState || {}), [id]: state }; });
+  } catch (e) {
+    fail(e.message);
+  }
   return 'config.json ruleState';
 }
-
-// The event kinds a rule logs when it acts. A hint acts once per agent, so its hits are deliveries.
-const RULE_HITS = ['block', 'ask', 'warn', 'rewrite', 'hint', 'shadow'];
 
 // replay: the logged calls the rules can judge again. A shell call needs its command. Any other
 // tool's call needs what the log kept of it: its input (a failure), its file, or being a rule hit,
@@ -294,15 +312,7 @@ async function main() {
       for (const r of rules.filter((x) => x.source === 'local')) for (const w of vet(r)) say(`WARN  rule ${r.id} in rules/${r.file}: ${w}; fix the file (antibody test fails it until then)`);
       const untested = rules.filter((r) => !(r.cases?.fire || []).length);
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
-      const settings = join(claudeDir(), 'settings.json');
-      if (existsSync(settings)) {
-        const s = readText(settings);
-        try {
-          const j = JSON.parse(s);
-          const en = Object.entries(j.enabledPlugins || {}).find(([k]) => k.startsWith('antibody@'));
-          if (en && en[1] === false) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
-        } catch {}
-      }
+      if (pluginDisabled()) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
       const last = lastReview();
       if (!last || Date.now() - Date.parse(last) >= 2 * 864e5) say(`note  the review last ran ${last || 'never'}; it's meant to run daily: ${CLI} schedule`);
       else ok(`the review last ran ${last}`);
@@ -334,6 +344,11 @@ async function main() {
         if (i === 0) warn(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule${forBug ? '' : `; transcript: ${r.file}`}`);
         else say(`note  an earlier review run (${r.date}) ${what}`);
       });
+      const crash = crashes(readEvents({ since: days(8), keep: (l) => l.includes('"kind":"error"') }), { days: 7 });
+      if (crash.newest) {
+        const c = crash.newest;
+        warn(`antibody's own hook crashed ${crash.distinct} way(s) on ${crash.days} of the last 7 days (each time it let the call through). Newest: ${[...new Set([c.name, c.message || '(no message)'].filter(Boolean))].join(': ')}${c.frame ? ` (${c.frame})` : ''}. That's a bug in antibody, not in your work: /antibody:bug reports it (event ${c.id}).`);
+      }
       const have = installedVersion();
       const u = readState();
       if (!checkEnabled()) say(`note  antibody ${have}; the daily update check is off`);
@@ -391,16 +406,91 @@ async function main() {
       if (submit) {
         const title = opt('--title') || fail('Give the issue a title: --title "<title>"');
         if (!existsSync(submit)) fail(`No file ${submit}`);
-        const gh = (...a) => spawnSync('gh', a, { encoding: 'utf8', shell: false });
-        const manual = `Paste ${submit} into a new issue at https://github.com/${REPO}/issues/new instead.`;
-        if (gh('--version').status !== 0) fail(`gh isn't installed. ${manual}`);
-        if (gh('auth', 'status').status !== 0) fail(`gh isn't signed in (run: gh auth login). ${manual}`);
+        const { manual, problem } = ghReady(submit);
+        if (problem) fail(problem);
         const r = gh('issue', 'create', '--repo', REPO, '--title', title, '--body-file', submit);
         if (r.status !== 0) fail(`gh issue create failed: ${(r.stderr || r.stdout).trim()}\n${manual}`);
         say(`Filed: ${r.stdout.trim()}`);
         return;
       }
       say(bugDraft(opt('--event'), opt('--issue'), opt('--out')));
+      return;
+    }
+
+    case 'share': {
+      const forms = ['--on', '--off', '--question'].filter((f) => args.includes(f));
+      if (forms.length) {
+        // `share --on` alone is what core.confirm-share-on relies on: with any other argument it fails here.
+        if (args.length > 1) fail('share --on, --off and --question each go on their own.');
+        // Before setup they create nothing: a data folder is what tells the hook antibody is set up.
+        if (!existsSync(paths().home)) {
+          if (forms[0] === '--on') fail(NOT_SET_UP);
+          say(NOT_SET_UP);
+          return;
+        }
+        try {
+          if (forms[0] === '--question') {
+            const q = question({ wait: 2000 });
+            if (q) say(q);
+            return;
+          }
+          setShare(forms[0] === '--on');
+        } catch (e) {
+          fail(e.message);
+        }
+        say(forms[0] === '--on' ? ON_DONE : OFF_DONE);
+        return;
+      }
+      if (args.includes('--submit')) {
+        const file = opt('--submit');
+        const as = opt('--as');
+        let raw;
+        try { raw = readFileSync(file, 'utf8'); } catch { fail(NOT_DRAFT(file)); }
+        const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+        const { rules } = await loadRules();
+        const d = parseDraft(text, { shipped: new Set(rules.filter((r) => r.source === 'pack').map((r) => r.id)), packs: shippedPacks() }) || fail(NOT_DRAFT(file));
+        if (!spansClosed(d.before) || !spansClosed(d.after)) fail(SPAN_OPEN(file));
+        // What the person read is what posts: a draft the scrub would change is written back and not sent.
+        const clean = rescrubbed(d);
+        if (clean !== text) {
+          writeFileSync(file, clean);
+          fail(CHANGED(file));
+        }
+        const { manual, problem } = ghReady(file);
+        if (problem) fail(problem);
+        const who = gh('api', 'user', '--jq', '.login');
+        const login = (who.stdout || '').trim();
+        if (who.status !== 0 || !login) fail(`gh couldn't say which GitHub account would post: ${(who.stderr || who.stdout || '').trim()}\n${manual}`);
+        // The account is in the command the person approves, so the prompt shows who will post.
+        if (!as) fail(NEEDS_AS(login, sendCommand(file, login)));
+        if (as.toLowerCase() !== login.toLowerCase()) fail(WRONG_AS(login, as));
+        const title = reportTitle(d.from, d.to, d.version);
+        say(POSTING(login, title));
+        // The bytes checked above are the bytes posted, from a copy the file's later edits can't reach.
+        const tmp = mkdtempSync(join(tmpdir(), 'antibody-share-'));
+        let r;
+        try {
+          const body = join(tmp, 'report.md');
+          writeFileSync(body, text);
+          r = gh('issue', 'create', '--repo', REPO, '--title', title, '--body-file', body);
+        } finally {
+          rmSync(tmp, { recursive: true, force: true });
+        }
+        if (r.status !== 0) fail(`gh issue create failed: ${(r.stderr || r.stdout).trim()}\n${manual}`);
+        const url = r.stdout.trim();
+        recordSent(url);
+        say(SENT(url));
+        say(THANKS);
+        return;
+      }
+      const n = Number(opt('--days', '7'));
+      if (!Number.isInteger(n) || n < 1 || n > 90) fail('--days takes a whole number of days, from 1 to 90.');
+      const out = opt('--out');
+      let d;
+      try { d = await shareDraft({ days: n, ...(await loadRules()) }); } catch (e) { fail(e.message); }
+      if (!out) { say(d.text); return; }
+      writeFileSync(out, d.text);
+      say(`${WRITTEN(out, d.title)}\n\n${d.text}`);
       return;
     }
 
@@ -491,7 +581,7 @@ async function main() {
         if (wasActive) rmSync(join(paths().issues, `${i.id}.md`), { force: true });
         // Local data rules and local guards both can name an issue; shipped packs never do.
         const { rules: local } = await loadRules({ packs: [] });
-        const named = local.filter((r) => r.issue === i.id && r.state !== 'retired').map((r) => r.id);
+        const named = local.filter((r) => r.issue === i.id && r.state !== 'retired' && !r.person).map((r) => r.id);
         if (project) for (const id of named) saveRuleState(id, 'retired');
         say(`${i.id} archived${project ? ' as a project defect' : ''}; its matcher is cleared`);
         if (named.length) say(project ? `retired its rules: ${named.join(', ')}` : `rules still naming it: ${named.join(', ')} (retire them if they no longer apply)`);
@@ -512,10 +602,9 @@ async function main() {
     case 'rules': {
       const want = opt('--state');
       const { rules } = await loadRules();
-      const events = readEvents({ since: days(30), kinds: RULE_HITS });
+      const hits = ruleHits(readEvents({ since: days(30), kinds: RULE_HITS }));
       for (const r of rules.filter((x) => !want || x.state === want)) {
-        const ev = events.filter((e) => e.rule === r.id);
-        say(`${r.state.padEnd(8)} ${r.action.padEnd(7)} ${String(ev.length).padStart(4)} hits  ${r.id}  (${r.source}${r.pack ? ':' + r.pack : ''})`);
+        say(`${r.state.padEnd(8)} ${r.action.padEnd(7)} ${String(hits.get(r.id).events.length).padStart(4)} hits  ${r.id}  (${r.source}${r.pack ? ':' + r.pack : ''})`);
       }
       return;
     }
@@ -544,6 +633,8 @@ async function main() {
       const id = args[0] || fail('Name the rule.');
       const { rules } = await loadRules();
       const r = rules.find((x) => x.id === id) || fail(`No rule ${id}`);
+      // A local person rule starts in shadow like any other, so it may still be promoted into effect.
+      if (r.person && (r.source === 'pack' || state !== 'enforce')) fail(`${id} is a rule only the person answers ("person": true), so it stays as it is: a session that could switch it off could act for them.`);
       if (state === 'enforce') {
         const f = testRule(r);
         if (f.length) fail(`${id} fails its own cases; fix them before promoting:\n${JSON.stringify(f, null, 2)}`);
@@ -911,8 +1002,7 @@ function report(n, { rules, errors }) {
   // A failure that matched a known issue was asked for a note only if the known fix failed, and the
   // hooks never chase it, so it would count against the rate by design.
   const everyIssue = listIssues({ archived: true });
-  const allFailed = events.filter((e) => e.kind === 'failure' || e.kind === 'timeout');
-  const failed = allFailed.filter((e) => !findMatches(e, everyIssue).length);
+  const { all: allFailed, unmatched: failed } = failures(events, everyIssue);
   rate('failures', failed);
   rate('failures with a recovery', failed.filter((e) => recoveryOf.has(e.id)));
   rate('stalls', events.filter((e) => e.kind === 'stall'));
@@ -956,7 +1046,7 @@ function report(n, { rules, errors }) {
 
   p();
   p('## Issues');
-  const st = issues.map((i) => [i, status(i, all90), sightings(i, events)]);
+  const st = issueRows(issues, all90, events).map((r) => [r.issue, r.status, r.sightings]);
   p(`${issues.length} issues: ${count(st, ([, s]) => s).map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}.`);
   for (const [i, s, c] of st.filter(([, s]) => s === 'recurring')) p(`- RECURRING ${i.id} ${i.title} (${c}x this period): the fix did not hold; strengthen it`);
   for (const [i, , c] of st.filter(([, s]) => s === 'open')) p(`- open ${i.id} ${i.title}${c ? ` (${c}x this period)` : ''}`);
@@ -965,12 +1055,10 @@ function report(n, { rules, errors }) {
 
   p();
   p('## Rules');
-  const acts = events.filter((e) => RULE_HITS.includes(e.kind));
+  const hits = ruleHits(events, byTarget);
   for (const r of rules) {
-    const ev = acts.filter((e) => e.rule === r.id);
+    const { events: ev, sessions: sess, disputed } = hits.get(r.id);
     if (!ev.length && r.state !== 'shadow') continue;
-    const sess = new Set(ev.map((e) => e.session_id)).size;
-    const disputed = ev.flatMap((e) => notesOn(e.id)).filter(isFix);
     let line = `- ${r.id} [${r.state} ${r.action}] ${ev.length} hits in ${sess} sessions`;
     if (r.state === 'shadow') {
       const { minHits, minSessions } = config().promote;

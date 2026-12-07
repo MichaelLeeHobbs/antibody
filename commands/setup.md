@@ -1,5 +1,5 @@
 ---
-description: Set antibody up after installing the plugin. Creates the data folder, checks the install, and gives you the one command that adds its settings.
+description: Set antibody up after installing the plugin. Creates the data folder, checks the install, gives you the one command that adds its settings, and asks once whether you want a weekly ask to send a field report.
 ---
 
 You are walking the person through antibody's first-time setup. Keep it short: run the steps, then give one summary.
@@ -10,4 +10,5 @@ You are walking the person through antibody's first-time setup. Keep it short: r
 2. Run `antibody doctor`. If a line says FAIL, stop and report it.
 3. Give the person one command to run in their own terminal: the `permissions --apply` command from the `init` output, exactly as printed, in its own code block. Say in one sentence what it does: it backs up and adds antibody's permission entries to `~/.claude/settings.json` and the learned-rules line to `~/.claude/CLAUDE.md`, and it's theirs to run because a Claude session never changes its own settings. Never edit `settings.json` or `CLAUDE.md` yourself, and don't run `permissions --apply` yourself, even if asked.
 4. In one line: the review should run daily. In the desktop app, that's a scheduled task with the prompt `/antibody:review`, the data folder as its folder, and permission mode Auto (no other mode can write the data folder unattended); without the app, `antibody schedule` prints an OS task. Don't run `antibody schedule` or create the task yourself unless they ask.
-5. End with one line: the data folder and the packs that are on. Don't explain updates: antibody says at session start when a newer release is out.
+5. One line: the data folder and the packs that are on. Don't explain updates: antibody says at session start when a newer release is out.
+6. Last, run `antibody share --question`. If it prints nothing, the person was asked before: say nothing about field reports. If it prints the question, give it to them word for word and wait for their answer. Yes: run `antibody share --on` (antibody asks them to approve it). No: run `antibody share --off`. Never answer it for them; no answer leaves it unanswered, and they won't be asked again.
