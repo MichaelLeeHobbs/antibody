@@ -448,7 +448,8 @@ async function main() {
         const { parseIssue } = await import('../lib/issues.mjs');
         const parsed = text.startsWith('---\n') ? parseIssue(text, file) : { title: text.split('\n')[0].replace(/^#+\s*/, ''), body: text };
         if (!parsed.title) fail('The issue needs a title.');
-        const dup = listIssues().find((x) => x.title.toLowerCase() === parsed.title.toLowerCase());
+        // One `archive` moved is the same issue gone quiet; one archived by hand asks for a new issue.
+        const dup = listIssues({ archived: true }).find((x) => !x.archivedAt && x.title.toLowerCase() === parsed.title.toLowerCase());
         if (dup) fail(`${dup.id} already has this title; add a sighting: ${CLI} issue seen ${dup.id} <text>`);
         const { id: _drop, ...fields } = parsed;
         const i = createIssue(fields);

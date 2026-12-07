@@ -166,6 +166,25 @@ test('an archived issue that fails again is known to the report, listed RECURRIN
   assert.match(moved.out, /moved 1 back out of the archive/);
   assert.ok(existsSync(join(dir, 'AB-0001.md')) && !existsSync(join(dir, 'archive', 'AB-0001.md')));
   assert.match(cli(h.env, 'report', '--days', '7').out, /^- RECURRING AB-0001 get takes keys positionally \(1x this period\)/m, 'active again');
+
+  // Archived by hand: it stays where it is and out of the report, whatever its status.
+  writeFileSync(join(dir, 'AB-0002.md'), '---\n' + JSON.stringify({ id: 'AB-0002', title: 'pnpm add rewrites links', when: { tool: 'Bash', command: '^pnpm add' }, fix: 'x', fixedAt }) + '\n---\n\nbody\n');
+  assert.equal(cli(h.env, 'issue', 'archive', 'AB-0002', '--project', 'the project pins it').code, 0);
+  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'pnpm add zod' }), error: 'Exit code 1\nERR_PNPM' });
+  assert.match(cli(h.env, 'archive').out, /^archived 0 fixed, quiet issues \(search still reads them\)$/m);
+  assert.ok(existsSync(join(dir, 'archive', 'AB-0002.md')) && !existsSync(join(dir, 'AB-0002.md')));
+  assert.doesNotMatch(cli(h.env, 'report', '--days', '7').out.split('## Issues')[1], /AB-0002/);
+
+  // A new issue with the title of one `archive` moved is that issue; one archived by hand is not.
+  const titled = (title) => {
+    const f = join(h.dir, 'new.md');
+    writeFileSync(f, `---\n${JSON.stringify({ title })}\n---\n`);
+    return cli(h.env, 'issue', 'add', f);
+  };
+  writeFileSync(join(dir, 'AB-0003.md'), '---\n' + JSON.stringify({ id: 'AB-0003', title: 'quiet one', fix: 'x', fixedAt }) + '\n---\n\nbody\n');
+  assert.match(cli(h.env, 'archive').out, /archived 1 /);
+  assert.match(titled('Quiet one').err, /AB-0003 already has this title/);
+  assert.equal(titled('pnpm add rewrites links').code, 0);
   h.done();
 });
 
