@@ -2,8 +2,9 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, norm, paths } from '../../lib/config.mjs';
-import { flagValue, hasFlag } from '../../lib/shell.mjs';
+import { DIALECT, flagValue, hasFlag, stages } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
+import { SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
 
 const under = (p, dir) => {
   const a = norm(p);
@@ -11,6 +12,42 @@ const under = (p, dir) => {
   return a === b || a.startsWith(b + '/');
 };
 const home = () => norm(claudeDir());
+// Commands that run the command named after them, so `timeout 60 antibody ...` is still antibody.
+const WRAPPERS = new Set(['node', 'bun', 'deno', 'npx', 'pnpx', 'env', 'command', 'exec', 'builtin', 'timeout', 'nohup', 'nice', 'time', 'xargs', 'sudo', 'stdbuf', 'setsid', 'start-process', 'call']);
+const base = (w) => String(w).replace(/^.*[\\/]/, '').toLowerCase();
+const isAntibody = (w) => /^antibody(?:\.mjs|\.cmd)?$/.test(base(w));
+const isGh = (w) => /^gh(?:\.exe)?$/.test(base(w));
+// Where a stage runs `is` (directly, by a path, or through a wrapper): its index in argv, or -1.
+const runsAt = (st, is) => (is(st.argv[0] ?? '') ? 0 : WRAPPERS.has(st.name) ? st.argv.findIndex((a, i) => i > 0 && is(a)) : -1);
+// Where antibody's subcommand sits in a stage that runs its CLI: the index of antibody's name, or -1.
+const antibodyAt = (st) => runsAt(st, isAntibody);
+// The command's stages and, one level down, those of a script given to sh or bash with -c.
+function allStages(ctx) {
+  const out = [...ctx.stages];
+  for (const st of ctx.stages) {
+    if (!/^(?:sh|bash|zsh|dash|ksh)$/.test(st.name)) continue;
+    const k = st.argv.findIndex((a, i) => i > 0 && /^-[a-z]*c$/.test(a));
+    if (k > 0 && typeof st.argv[k + 1] === 'string') out.push(...stages(st.argv[k + 1].slice(0, 20000), DIALECT.BASH));
+  }
+  return out;
+}
+// The command's text names antibody, then `share` and `--submit` with no command separator between,
+// however it is wrapped (`$(which antibody)`, Invoke-Expression, Start-Process). Each occurrence of the
+// name is read over a bounded window, so a long command costs linear time.
+function namesShareSubmit(text) {
+  for (const m of String(text).matchAll(/antibody(?:\.mjs|\.cmd)?\b/gi)) {
+    const seg = text.slice(m.index + m[0].length, m.index + m[0].length + 620).split(/[;&|\n]/, 1)[0];
+    const s = seg.search(/\bshare\b/);
+    if (s >= 0 && s <= 300 && /--submit\b/.test(seg.slice(s))) return true;
+  }
+  return false;
+}
+// gh opening an issue on antibody's repository (by --repo, -R, GH_REPO= or the API path) that names a field report.
+const ghReport = (st) => {
+  const i = runsAt(st, isGh);
+  if (i < 0 || !/michaelleehobbs\/antibody\b/i.test(st.orig) || !/field report/i.test(st.orig)) return false;
+  return (st.argv[i + 1] === 'issue' && st.argv[i + 2] === 'create') || (st.argv[i + 1] === 'api' && /repos\/michaelleehobbs\/antibody\/issues\b/i.test(st.orig));
+};
 const tildeOf = (p) => norm(p).replace(home(), '~/.claude');
 
 // A path as the shell would see it: ~ and $HOME expanded, relative paths taken from the directory the
@@ -172,7 +209,7 @@ export default [
     message: 'This files a public GitHub issue about antibody. The person asks for that and reads the draft first, so antibody asks them before it goes out.',
     check(ctx) {
       const files = ctx.stages.some((st) => {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         if (i >= 0) return st.argv[i + 1] === 'bug' && st.argv.includes('--submit');
         // gh straight at antibody's repo, as a way around the bug command.
         return st.name === 'gh' && st.argv[1] === 'issue' && st.argv[2] === 'create' && /michaelleehobbs\/antibody\b/i.test(st.argv.join(' '));
@@ -185,13 +222,47 @@ export default [
     },
   },
   {
+    // A field report posts under the person's name, so it is theirs to send: `person` refuses it in auto
+    // mode too, where an ask would otherwise be left to Claude Code's own checks.
+    id: 'core.confirm-share',
+    tools: ['Bash', 'PowerShell'],
+    action: 'ask',
+    person: true,
+    message: SUBMIT_RULE,
+    check(ctx) {
+      const all = allStages(ctx);
+      const st = all.find((s) => {
+        const i = antibodyAt(s);
+        return i >= 0 && s.argv[i + 1] === 'share' && s.argv.includes('--submit');
+      });
+      if (!st && !all.some(ghReport) && !(ctx.command && namesShareSubmit(ctx.command))) return null;
+      const value = (f) => (st && st.argv.indexOf(f) > 0 ? st.argv[st.argv.indexOf(f) + 1] : undefined);
+      return { action: 'ask', message: this.message, forPerson: sendCommand(value('--submit'), value('--as')) };
+    },
+    cases: {
+      fire: [
+        'antibody share --submit /tmp/r.md', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --submit r.md', { tool: 'PowerShell', command: 'antibody share --submit r.md' }, 'cd /tmp && antibody share --submit r.md',
+        'FOO=1 antibody share --submit r.md', 'timeout 60 antibody share --submit r.md', 'env FOO=1 antibody share --submit r.md', 'command antibody share --submit r.md', 'nohup antibody share --submit r.md',
+        'bash -c "antibody share --submit r.md"', "sh -c 'antibody share --submit r.md'", 'echo r.md | xargs antibody share --submit', '$(which antibody) share --submit r.md', 'npx antibody share --submit r.md',
+        './bin/antibody.mjs share --submit r.md', 'C:/x/bin/antibody.mjs share --submit r.md', 'bun bin/antibody.mjs share --submit r.md',
+        { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','share','--submit','r.md'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody share --submit r.md"' },
+        'gh issue create -R MichaelLeeHobbs/antibody --title "Field report: 2026-11-30 to 2026-12-07 (antibody 0.11.0)" --body-file r.md', 'GH_REPO=MichaelLeeHobbs/antibody gh issue create --title "Field report: x" --body-file r.md', 'gh api repos/MichaelLeeHobbs/antibody/issues -f title="Field report: x" -F body=@r.md',
+      ],
+      pass: [
+        'antibody share', 'antibody share --out /tmp/r.md', 'antibody share --days 14 --out r.md', 'antibody bug --submit b.md --title x', 'cat r.md', 'grep share --submit notes.md', 'echo antibody share',
+        'antibody share --out r.md && antibody bug --submit b.md --title x', 'gh issue create --repo MichaelLeeHobbs/antibody --title "hook crash" --body-file b.md', 'gh issue list -R MichaelLeeHobbs/antibody --search "Field report"',
+        'gh issue create --repo someone/else --title "Field report: x"',
+      ],
+    },
+  },
+  {
     id: 'core.confirm-whats-new',
     tools: ['Bash', 'PowerShell'],
     action: 'ask',
     message: 'This tells antibody the person has read what changed in the update, which stops the notice in every session. Only the person can say that, so antibody asks them.',
     check(ctx) {
       const seen = ctx.stages.some((st) => {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         return i >= 0 && st.argv[i + 1] === 'whats-new' && st.argv.includes('--seen');
       });
       return seen ? { action: 'ask', message: this.message } : null;
@@ -210,7 +281,7 @@ export default [
       // Patches to antibody's own files are the review's to apply; only the others need a person.
       const person = [];
       for (const st of ctx.stages) {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         // With no proposal named it only lists them; --dry-run only shows the diff.
         if (i < 0 || st.argv[i + 1] !== 'apply' || st.argv.length <= i + 2 || st.argv.includes('--dry-run')) continue;
         const [date, n] = st.argv.slice(i + 2);
