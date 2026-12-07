@@ -59,6 +59,32 @@ function sample() {
   ].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
 }
 
+test('friction judges each learned.md line by its issue\'s failures per 100 sessions in the 7 days around its fix', () => {
+  const issueAt = (id, daysAgo, command) => ({ id, title: id, when: { tool: 'Bash', command }, fixedAt: new Date(NOW - daysAgo * DAY).toISOString() });
+  const issues = [issueAt('AB-0001', 10, '^alpha'), issueAt('AB-0002', 10, '^beta'), issueAt('AB-0003', 3, '^gamma')];
+  const learned = '- Use alpha right. (AB-0001)\n- Use beta right. (AB-0002)\n- Use gamma right. (AB-0003)\n';
+  // Ten sessions a day on both sides, so the rates are per session; and session logging long before.
+  const log = [ev('session', 30, { session_id: 'p' })];
+  for (let d = 1; d <= 16; d++) for (let s = 0; s < 10; s++) log.push(ev('session', d + 0.5, { session_id: `d${d}s${s}` }));
+  // alpha: 6 failures before its fix, 1 after (fell). beta: 2 before, 4 after (didn't).
+  for (let k = 0; k < 6; k++) log.push(ev('failure', 13, { tool: 'Bash', command: 'alpha x', session_id: `d13s${k}` }));
+  log.push(ev('failure', 5, { tool: 'Bash', command: 'alpha y', session_id: 'd5s1' }));
+  for (let k = 0; k < 2; k++) log.push(ev('failure', 12, { tool: 'Bash', command: 'beta x', session_id: `d12s${k}` }));
+  for (let k = 0; k < 4; k++) log.push(ev('failure', 6, { tool: 'Bash', command: 'beta y', session_id: `d6s${k}` }));
+  log.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  const m = measure(log, { issues, days: 14, now: NOW, learned });
+  const row = (id) => m.learned.issues.find((i) => i.id === id);
+  assert.equal(row('AB-0001').falling, true);
+  assert.equal(row('AB-0002').falling, false);
+  assert.deepEqual([row('AB-0002').before.n, row('AB-0002').after.n], [2, 4]);
+  assert.equal(row('AB-0003').pending, true);
+  const out = format(m);
+  assert.match(out, /AB-0002: [\s\S]*?\n {4}NOT FALLING per 100 sessions, 7 days before and after its fix of 2026-11-26: /);
+  assert.doesNotMatch(out, /NOT FALLING per 100 sessions, 7 days before and after its fix of 2026-11-26: 8\.6/);
+  assert.match(out, /AB-0003: [\s\S]*?\n {4}fix recorded 2026-12-03: less than 7 days ago, not judged yet/);
+  assert.equal((out.match(/NOT FALLING/g) || []).length, 1);
+});
+
 test('friction: every number comes out of the event log as the hill-climb defines it', () => {
   const m = measure(sample(), { rules: [denyBad], issues: [issue], days: 7, now: NOW });
   assert.equal(m.sessions, 4, 'sessions that only started count too');
@@ -279,7 +305,7 @@ test('friction: what learned.md loads, and where the issues it names fail', () =
     unnamed: 2,
     counted: true,
     issues: [
-      { id: 'AB-0001', title: issue.title, main: 3, sub: 3, first: 4, repeat: 2 },
+      { id: 'AB-0001', title: issue.title, main: 3, sub: 3, first: 4, repeat: 2, since: '2026-12-01', pending: true },
       { id: 'AB-0002', title: grepIssue.title, main: 0, sub: 3, first: 2, repeat: 1 },
       { id: 'AB-0003', title: blindIssue.title, cant: 'its issue has no "when" matcher' },
       { id: 'AB-0009', cant: 'no such issue' },
