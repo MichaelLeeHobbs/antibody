@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, scrub, signature } from '../lib/events.mjs';
-import { friction } from '../lib/friction.mjs';
+import { crashCount, crashes, friction } from '../lib/friction.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
@@ -331,6 +331,11 @@ async function main() {
         if (i === 0) warn(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule${forBug ? '' : `; transcript: ${r.file}`}`);
         else say(`note  an earlier review run (${r.date}) ${what}`);
       });
+      const crash = crashes(readEvents({ since: days(7), keep: (l) => l.includes('"kind":"error"') }));
+      if (crash.newest) {
+        const c = crash.newest;
+        warn(`antibody's own hook crashed in the last 7 days: ${crashCount(crash)}. The newest: ${[...new Set([c.name, c.message].filter(Boolean))].join(': ')}${c.frame ? ` (${c.frame})` : ''}. To report it: ${CLI} bug --event ${c.id}`);
+      }
       const have = installedVersion();
       const u = readState();
       if (!checkEnabled()) say(`note  antibody ${have}; the daily update check is off`);
