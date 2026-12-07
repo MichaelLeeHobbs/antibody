@@ -238,7 +238,8 @@ test('vet: an unknown action, match key or scope key and a rewrite on a non-shel
   one({ id: 'v', tools: ['Bash', 'mcp__*'], action: 'rewrite', match: { name: 'x' } }, /"rewrite".*mcp__\*/);
   one({ ...base, match: { input: 'path' } }, /"input"/);
   // The lists are the whole of what is accepted.
-  for (const a of ACTIONS) assert.deepEqual(vet({ id: 'v', action: a, match: { name: 'x' } }), [], a);
+  // (With a message, which a hint has to have: test/hints.test.mjs covers the hint that lacks one.)
+  for (const a of ACTIONS) assert.deepEqual(vet({ id: 'v', action: a, match: { name: 'x' }, message: 'm' }), [], a);
   for (const k of SCOPE_KEYS) assert.deepEqual(vet({ ...base, scope: { [k]: 'x' } }), [], k);
   assert.ok(MATCH_KEYS.includes('input') && MATCH_KEYS.includes('notInput') && MATCH_KEYS.includes('filePath'));
 });

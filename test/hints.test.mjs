@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { HOOK, ROOT, addRule, call, cli, events, hook, pre, tempHome } from './helpers.mjs';
 import { format, judge, rose } from '../lib/hints.mjs';
 import { formatIssue } from '../lib/issues.mjs';
-import { compile, evaluate, makeContext, verdictOf } from '../lib/rules.mjs';
+import { compile, evaluate, makeContext, verdictOf, vet } from '../lib/rules.mjs';
 
 const DAY = 864e5;
 const MSG = 'twg takes keys positionally: twg jira workitem get MED-1, with no --id.';
@@ -21,6 +21,8 @@ const twg = (h, rest = 'jira workitem get MED-1', extra) => pre(h, 'Bash', { com
 const hintsDir = (h) => join(h.env.ANTIBODY_HOME, 'state', 'hints');
 // The marker files of one agent, or null when it has no folder.
 const markers = (h, who) => (existsSync(join(hintsDir(h), who)) ? readdirSync(join(hintsDir(h), who)).sort() : null);
+// A marker's name: the rule's id made safe for a file name, then a hash of the id as it is written.
+const ONE_MARKER = /^twg\.keys-[0-9a-f]{8}$/;
 const said = (h) => events(h.env, { all: true }).filter((e) => e.kind === 'said').map((e) => [e.what, e.chars, e.agent_id, e.rules]);
 const home = (...rules) => {
   const h = tempHome();
@@ -45,7 +47,52 @@ test('a hint on a shell command name comes with the first such call in a session
     ['hint', 'twg.keys', 'a2', undefined, 'c3', MSG],
   ]);
   assert.deepEqual(readdirSync(hintsDir(h)).sort(), ['test-session', 'test-session-a1', 'test-session-a2'], 'one marker folder per agent');
-  assert.deepEqual(markers(h, 'test-session-a1'), ['twg.keys'], 'one marker per rule');
+  assert.match(markers(h, 'test-session-a1').join(' '), ONE_MARKER, 'one marker per rule');
+  h.done();
+});
+
+test('every hint has a marker of its own: ids that differ by case, past 80 characters, or are only dots', () => {
+  const long = 'x'.repeat(80);
+  const ids = ['Tip.A', 'tip.a', `${long}1`, `${long}2`, '.', '..'];
+  const h = tempHome();
+  cli(h.env, 'init');
+  // One file for all six: on a file system that ignores case, rule files named after the ids would collide too.
+  const f = join(h.dir, 'six.json');
+  writeFileSync(f, JSON.stringify(ids.map((id, k) => hintRule({ id, message: `hint ${k}` }))));
+  assert.equal(cli(h.env, 'rule', 'add', f).code, 0);
+  for (const id of ids) assert.match(cli(h.env, 'rule', 'promote', id).out, /shadow -> enforce/);
+
+  assert.equal(twg(h).additionalContext, ids.map((_, k) => `hint ${k}`).join('\n'), 'all six are delivered with the first call');
+  assert.equal(markers(h, 'test-session').length, 6);
+  assert.equal(twg(h), null, 'and none again');
+  h.done();
+});
+
+test('rule add refuses a hint with no message, which would spend its marker and say nothing', () => {
+  for (const message of [undefined, '', '   ', 7]) {
+    assert.deepEqual(vet(hintRule({ message })), ['action "hint" delivers the rule\'s "message", so it needs one: a string that is not empty'], `message ${JSON.stringify(message)}`);
+  }
+  assert.deepEqual(vet(hintRule()), []);
+  assert.deepEqual(vet({ ...denyForce, message: undefined }), [], 'only a hint is nothing without its message');
+  const h = tempHome();
+  cli(h.env, 'init');
+  const f = join(h.dir, 'mute.json');
+  writeFileSync(f, JSON.stringify(hintRule({ message: '' })));
+  const add = cli(h.env, 'rule', 'add', f);
+  assert.equal(add.code, 1);
+  assert.match(add.err, /^twg\.keys: action "hint" delivers the rule's "message"/);
+  assert.equal(existsSync(join(h.env.ANTIBODY_HOME, 'rules', 'mute.json')), false);
+  h.done();
+});
+
+test('with the call marker path blocked, a deny on a shell call is still returned', () => {
+  const h = home(denyForce);
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'state'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'state', 'calls'), 'not a folder');
+  const deny = twg(h, 'push --force');
+  assert.equal(deny?.permissionDecision, 'deny');
+  assert.match(deny.permissionDecisionReason, /^antibody \[twg\.force\] Never force a push\./);
+  assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule]), [['block', 'twg.force']]);
   h.done();
 });
 
@@ -128,7 +175,7 @@ test('ten hook processes started together for one agent and one hint deliver it 
   assert.equal(JSON.parse(spoke[0].out).hookSpecificOutput.additionalContext, MSG);
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule, e.agent_id]), [['hint', 'twg.keys', 'a1']]);
   assert.deepEqual(said(h), [['hint', MSG.length, 'a1', ['twg.keys']]]);
-  assert.deepEqual(markers(h, 'test-session-a1'), ['twg.keys']);
+  assert.match(markers(h, 'test-session-a1').join(' '), ONE_MARKER);
   h.done();
 });
 
@@ -264,6 +311,29 @@ test('a SessionStart after a compaction or a clear removes the session\'s own ma
   h.done();
 });
 
+test('a compact start whose session id is only dots removes no other session\'s markers and nothing else', () => {
+  const h = home(hintRule());
+  assert.equal(twg(h).additionalContext, MSG);
+  const state = join(h.env.ANTIBODY_HOME, 'state');
+  writeFileSync(join(state, 'keep.json'), '{}');
+  const compact = (session_id) => hook(h.env, { hook_event_name: 'SessionStart', session_id, cwd: '/repo', source: 'compact' });
+  for (const id of ['.', '..', '...']) {
+    assert.equal(compact(id), null);
+    assert.ok(existsSync(join(state, 'keep.json')), `session id "${id}": the state folder stays`);
+    assert.match((markers(h, 'test-session') || []).join(' '), ONE_MARKER, `session id "${id}": another session's markers stay`);
+  }
+  // Such a session keeps its markers in a plain folder of its own, and a compaction clears just that.
+  const odd = { session_id: '..' };
+  assert.equal(twg(h, undefined, odd).additionalContext, MSG);
+  assert.equal(twg(h, undefined, odd), null);
+  assert.deepEqual(readdirSync(hintsDir(h)).sort(), ['__', 'test-session']);
+  assert.equal(compact('..'), null);
+  assert.deepEqual(readdirSync(hintsDir(h)), ['test-session']);
+  assert.equal(twg(h, undefined, odd).additionalContext, MSG);
+  assert.equal(twg(h), null);
+  h.done();
+});
+
 test('hint marker folders older than the sweep\'s limit are removed with the old call markers', () => {
   const h = home(hintRule());
   assert.equal(twg(h).additionalContext, MSG);
@@ -344,6 +414,10 @@ const ISSUES = [
   { id: 'AB-0003', title: 'archived by hand', when: {} },
 ];
 const hintOf = (id, state, extra = {}) => ({ id, action: 'hint', state, ...extra });
+// The report's words for where an issue's failures fall, which the review's prompt quotes.
+const groups = (after, first, never, early) =>
+  `${after} in an agent after the hint's first match there (a hint could have helped), ${first} on the first matching call itself (only a deny can stop these), ` +
+  `${never} where the trigger had not matched in that agent (the trigger is too narrow), ${early} before the hint's first hit (not judged)`;
 
 test('judge: agents reached, the three failure groups, and the rates before and after promotion, from a synthetic log', () => {
   const cut = Date.parse('2026-12-03');
@@ -360,22 +434,21 @@ test('judge: agents reached, the three failure groups, and the rates before and 
   const rows = judge(hintLog(cut), { rules, issues: ISSUES, days: 7, now });
   assert.deepEqual(rows, [
     {
-      id: 'twg.keys', state: 'enforce', issue: 'AB-0001', reached: 4, failures: 8, after: 3, first: 2, never: 3,
-      change: { at: '2026-12-03', before: { n: 3, sessions: 4, per100: 75 }, after: { n: 6, sessions: 4, per100: 150 }, days: 3.5, rose: true },
+      id: 'twg.keys', state: 'enforce', issue: 'AB-0001', reached: 4, failures: 8, after: 3, first: 2, never: 3, early: 0,
+      // The day of the change is in neither span, so 2.5 of the 7 days after have passed, not 3.5.
+      change: { at: '2026-12-03', before: { n: 3, sessions: 4, per100: 75 }, after: { n: 6, sessions: 4, per100: 150 }, days: 2.5, cant: null, rose: true },
     },
-    { id: 'grep.tip', state: 'shadow', issue: 'AB-0002', reached: 2, failures: 1, after: 1, first: 0, never: 0, change: null },
+    { id: 'grep.tip', state: 'shadow', issue: 'AB-0002', reached: 2, failures: 1, after: 1, first: 0, never: 0, early: 0, change: null },
     { id: 'loose.hint', state: 'enforce', issue: null, cant: 'it names no issue' },
     { id: 'lost.hint', state: 'shadow', issue: 'AB-0404', cant: 'no such issue' },
     { id: 'blind.hint', state: 'enforce', issue: 'AB-0003', cant: 'its issue has no "when" matcher' },
   ]);
-  assert.equal(rows[0].after + rows[0].first + rows[0].never, rows[0].failures, 'every failure in the window is in one group');
-
   assert.deepEqual(format(rows).split('\n'), [
     '- twg.keys [enforce] for AB-0001: reached 4 agents',
-    '  8 failures of AB-0001: 3 in an agent after the hint\'s first match there (a hint could have helped), 2 on the first matching call itself (only a deny can stop these), 3 where the trigger had not matched in that agent (the trigger is too narrow)',
-    '  ROSE per 100 sessions, 7 days before and after 2026-12-03: 75 -> 150 (3 failures in 4 sessions, then 6 in 4; 3.5 of the 7 days after so far)',
+    `  8 failures of AB-0001: ${groups(3, 2, 3, 0)}`,
+    '  ROSE per 100 sessions, 7 days before and 7 days after 2026-12-03 (the day itself left out): 75 -> 150 (3 failures in 4 sessions, then 6 in 4; 2.5 of the 7 days after so far)',
     '- grep.tip [shadow] for AB-0002: would have reached 2 agents',
-    '  1 failure of AB-0002: 1 in an agent after the hint\'s first match there (a hint could have helped), 0 on the first matching call itself (only a deny can stop these), 0 where the trigger had not matched in that agent (the trigger is too narrow)',
+    `  1 failure of AB-0002: ${groups(1, 0, 0, 0)}`,
     '- loose.hint [enforce]: can\'t be judged: it names no issue',
     '- lost.hint [shadow] for AB-0404: can\'t be judged: no such issue',
     '- blind.hint [enforce] for AB-0003: can\'t be judged: its issue has no "when" matcher',
@@ -386,19 +459,110 @@ test('judge: agents reached, the three failure groups, and the rates before and 
   const calmer = judge(log.filter((e) => e.call !== 'c5'), { rules, issues: ISSUES, days: 7, now })[0];
   assert.deepEqual([calmer.change.before.per100, calmer.change.after.per100, calmer.change.rose], [75, 125, false]);
   assert.doesNotMatch(format([calmer]), /ROSE/);
-  assert.match(format([calmer]), /^ {2}per 100 sessions, 7 days before and after 2026-12-03: 75 -> 125 /m);
-  // A week on, the seven days after are whole.
+  assert.match(format([calmer]), /^ {2}per 100 sessions, 7 days before and 7 days after 2026-12-03 \(the day itself left out\): 75 -> 125 /m);
+  // The eighth day after the change day ends the seven days after it.
   assert.equal(judge(log, { rules, issues: ISSUES, days: 30, now: cut + 9 * DAY })[0].change.days, 7);
 });
 
+// A small log builder for the cases below: `ago` is in days before `now`.
+function logTo(now) {
+  let seq = 0;
+  const ev = (kind, ago, extra) => ({ id: `y${++seq}`, ts: new Date(now - ago * DAY + ++seq).toISOString(), kind, ...extra });
+  const bad = (session_id, extra = {}) => ({ tool: 'Bash', command: 'twg jira workitem get --id MED-1', session_id, ...extra });
+  return { ev, bad };
+}
+const counts = (row) => [row.failures, row.after, row.first, row.never, row.early];
+
+test('judge: failures from before a hint\'s first hit are counted apart, and are not held against its trigger', () => {
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const { ev, bad } = logTo(now);
+  // The review added a shadow hint yesterday. In the days before, the issue failed five times in five sessions.
+  const log = [
+    ...[6, 5, 4, 3, 2].map((ago, k) => ev('failure', ago, bad(`old${k}`))),
+    ev('shadow', 1, { tool: 'Bash', command: 'twg list', rule: 'twg.keys', action: 'hint', session_id: 'n1', call: 'c1' }),
+    ev('failure', 0.5, bad('n1', { call: 'c2' })),
+    ev('failure', 0.5, bad('n2', { call: 'c3' })),
+  ];
+  const rules = [hintOf('twg.keys', 'shadow', { issue: 'AB-0001' })];
+  const [row] = judge(log, { rules, issues: ISSUES, days: 7, now });
+  assert.deepEqual(counts(row), [7, 1, 0, 1, 5], 'only the two failures since its first hit say anything about the hint');
+  assert.equal(row.after + row.first + row.never + row.early, row.failures, 'every failure in the window is counted once');
+  assert.equal(format([row]).split('\n')[1], `  7 failures of AB-0001: ${groups(1, 0, 1, 5)}`);
+  // A hint that has not hit yet judges nothing.
+  const [quiet] = judge(log.filter((e) => e.kind !== 'shadow'), { rules, issues: ISSUES, days: 7, now });
+  assert.deepEqual(counts(quiet), [7, 0, 0, 0, 7]);
+});
+
+test('judge: the day of the change is in neither span', () => {
+  const cut = Date.parse('2026-12-03');
+  const now = cut + 9 * DAY;
+  const { ev, bad } = logTo(now);
+  const day = (d) => 9 - d; // days from the start of the change day, as `ago`
+  const log = [
+    ev('session', day(-9), { session_id: 'p0' }),
+    ...['b1', 'b2', 'b3', 'b4'].map((s) => ev('session', day(-2), { session_id: s })),
+    // The morning of the promotion, before it: three failures.
+    ev('session', day(0.3), { session_id: 'd1' }),
+    ...[1, 2, 3].map(() => ev('failure', day(0.3), bad('d1'))),
+    ...['s1', 's2', 's3', 's4'].map((s) => ev('session', day(2), { session_id: s })),
+    // The last millisecond before the day and the first one after it are counted.
+    { id: 'edge1', ts: new Date(cut - 1).toISOString(), kind: 'failure', ...bad('b1') },
+    { id: 'edge2', ts: new Date(cut + DAY).toISOString(), kind: 'failure', ...bad('s1') },
+  ];
+  const rules = [hintOf('twg.keys', 'enforce', { issue: 'AB-0001', stateChanged: '2026-12-03' })];
+  const quarter = { n: 1, sessions: 4, per100: 25 };
+  const [row] = judge(log, { rules, issues: ISSUES, days: 30, now });
+  assert.deepEqual(row.change, { at: '2026-12-03', before: quarter, after: quarter, days: 7, cant: null, rose: false }, 'the three failures of that morning are neither before nor after');
+  assert.equal(format([row]).split('\n')[2], '  per 100 sessions, 7 days before and 7 days after 2026-12-03 (the day itself left out): 25 -> 25 (1 failure in 4 sessions, then 1 in 4)');
+  // On the day itself nothing has come after yet.
+  const [today] = judge(log, { rules, issues: ISSUES, days: 30, now: cut + DAY / 2 });
+  assert.deepEqual([today.change.days, today.change.after, today.change.rose], [0, { n: 0, sessions: 0, per100: null }, false]);
+});
+
+test('judge: rates are not compared, and no rise is flagged, when the days before reach back past the first logged session start', () => {
+  const cut = Date.parse('2026-12-03');
+  const now = cut + 9 * DAY;
+  const { ev, bad } = logTo(now);
+  const day = (d) => 9 - d;
+  const many = (n, f) => Array.from({ length: n }, (_, k) => f(k));
+  // Before: 100 sessions ran, but their starts weren't logged yet, so only the 20 that hit an event are seen.
+  // After: 100 sessions with a logged start. The issue really went from 10 to 16 failures per 100 sessions.
+  const log = [
+    ...many(10, (k) => ev('failure', day(-3), bad(`b${k}`))),
+    ...many(10, (k) => ev('failure', day(-3), { tool: 'Bash', command: 'curl x', session_id: `c${k}` })),
+    ...many(100, (k) => ev('session', day(2), { session_id: `a${k}` })),
+    ...many(16, (k) => ev('failure', day(2), bad(`a${k}`))),
+  ];
+  const rules = [hintOf('twg.keys', 'enforce', { issue: 'AB-0001', stateChanged: '2026-12-03' })];
+  const judged = (events) => judge([...events].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)), { rules, issues: ISSUES, days: 30, now })[0];
+  const row = judged(log);
+  const since = log.find((e) => e.kind === 'session').ts.slice(0, 16).replace('T', ' ');
+  assert.equal(row.change.cant, `session starts are logged only since ${since}, later than the 7 days before began, so the rate before would read high`);
+  assert.equal(row.change.rose, false);
+  assert.equal(format([row]).split('\n')[2], `  per 100 sessions, 7 days before and 7 days after 2026-12-03 (the day itself left out): can't be compared: session starts are logged only since ${since}, later than the 7 days before began, so the rate before would read high (10 failures before, 16 after)`);
+  assert.doesNotMatch(format([row]), /ROSE|->/);
+
+  // The same when the first logged start falls inside the days before, and when no start is logged at all.
+  assert.match(judged([...log, ev('session', day(-3), { session_id: 'b0' })]).change.cant, /^session starts are logged only since 2026-11-30 /);
+  const none = judged(log.filter((e) => e.kind !== 'session'));
+  assert.equal(none.change.cant, 'no session start is logged, so both rates would read high');
+  assert.equal(format([none]).split('\n')[2], '  per 100 sessions, 7 days before and 7 days after 2026-12-03 (the day itself left out): can\'t be compared: no session start is logged, so both rates would read high (10 failures before, 16 after)');
+  // A start logged before those days began makes the two rates comparable.
+  const whole = judged([...log, ev('session', day(-8), { session_id: 'p0' })]);
+  assert.deepEqual([whole.change.cant, whole.change.before, whole.change.after], [null, { n: 10, sessions: 20, per100: 50 }, { n: 16, sessions: 100, per100: 16 }]);
+});
+
 test('a rise is at least 3 more failures and more than half again per 100 sessions', () => {
-  const r = (n, per100) => ({ n, sessions: 4, per100 });
-  assert.equal(rose(r(6, 150), r(9, 225)), false, 'exactly half again is not more than half');
-  assert.equal(rose(r(6, 150), r(9, 226)), true);
-  assert.equal(rose(r(6, 150), r(8, 400)), false, '2 more failures is noise at any rate');
-  assert.equal(rose(r(0, 0), r(3, 30)), true, 'from none to 3');
-  assert.equal(rose(r(9, 225), r(6, 150)), false);
-  assert.equal(rose({ n: 0, sessions: 0, per100: null }, r(5, 100)), false, 'no sessions before, so nothing to compare with');
+  const r = (n, sessions) => ({ n, sessions, per100: sessions ? (100 * n) / sessions : null });
+  assert.equal(rose(r(6, 4), r(9, 4)), false, 'exactly half again is not more than half');
+  assert.equal(rose(r(6, 40), r(9, 39)), true, 'a little more than half again');
+  assert.equal(rose(r(6, 4), r(8, 1)), false, '2 more failures is noise at any rate');
+  assert.equal(rose(r(0, 4), r(3, 10)), true, 'from none to 3');
+  assert.equal(rose(r(9, 4), r(6, 4)), false);
+  assert.equal(rose(r(0, 0), r(5, 5)), false, 'no sessions before, so nothing to compare with');
+  // 1 in 9 against 4 in 24 is exactly half again; as two rates in floating point it comes out a hair over.
+  assert.ok((100 * 4) / 24 > 1.5 * ((100 * 1) / 9), 'the fixture is one that float arithmetic gets wrong');
+  assert.equal(rose(r(1, 9), r(4, 24)), false);
 });
 
 test('report prints each hint\'s failure groups and its rates before and after promotion, and flags a rise', () => {
@@ -423,11 +587,13 @@ test('report prints each hint\'s failure groups and its rates before and after p
   const lines = out.out.slice(at).split('\n').filter((l) => /^(- | {2}\S)/.test(l));
   assert.deepEqual(lines.slice(0, 5), [
     '- twg.keys [enforce] for AB-0001: reached 4 agents',
-    // With 30 days in the window the two older failures count too, in agents the trigger never matched in.
-    '  10 failures of AB-0001: 3 in an agent after the hint\'s first match there (a hint could have helped), 2 on the first matching call itself (only a deny can stop these), 5 where the trigger had not matched in that agent (the trigger is too narrow)',
-    `  ROSE per 100 sessions, 7 days before and after ${day}: 75 -> 150 (3 failures in 4 sessions, then 6 in 4)`,
+    // With 30 days in the window the two older failures count too. They are from before the hint first hit
+    // (in shadow, two days before its promotion), so they are not judged: this line used to count them
+    // among the 5 "where the trigger had not matched", which read as a trigger that is too narrow.
+    `  10 failures of AB-0001: ${groups(3, 2, 3, 2)}`,
+    `  ROSE per 100 sessions, 7 days before and 7 days after ${day} (the day itself left out): 75 -> 150 (3 failures in 4 sessions, then 6 in 4)`,
     '- grep.tip [shadow] for AB-0002: would have reached 2 agents',
-    '  1 failure of AB-0002: 1 in an agent after the hint\'s first match there (a hint could have helped), 0 on the first matching call itself (only a deny can stop these), 0 where the trigger had not matched in that agent (the trigger is too narrow)',
+    `  1 failure of AB-0002: ${groups(1, 0, 0, 0)}`,
   ]);
   // The rule list counts its four deliveries as hits, with the one match it logged while in shadow.
   assert.match(out.out, /^- twg\.keys \[enforce hint\] 5 hits in 4 sessions$/m);

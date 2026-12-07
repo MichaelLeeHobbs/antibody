@@ -12,7 +12,9 @@ const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
 const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
 
 const out = (o) => process.stdout.write(JSON.stringify(o));
-const safe = (s) => String(s || 'nosession').replace(/[^\w.-]/g, '_').slice(0, 80);
+// An id as one plain file or folder name. A name of dots alone (".", "..") would be the folder
+// itself or its parent, so its dots become underscores too.
+const safe = (s) => String(s || 'nosession').replace(/[^\w.-]/g, '_').replace(/^\.+$/, (dots) => '_'.repeat(dots.length)).slice(0, 80);
 
 function stateFile(...parts) {
   const dir = join(paths().state, ...parts.slice(0, -1));
@@ -125,9 +127,13 @@ function sweep() {
 // its own, so a promoted hint still comes), created exclusively: parallel calls from one agent start
 // parallel hook processes, and only the one whose create succeeds delivers. Any error here, a marker
 // that exists or a folder that can't be written, means "not on this call" and nothing more.
+// The file's name is the rule id made safe, for a person to read, and a hash of the id as written,
+// which keeps two rules apart when their safe names are one file: ids that differ only by case on a
+// file system that ignores it, or only after the 80th character.
 function firstUse(input, rule, shadow) {
   try {
-    closeSync(openSync(stateFile('hints', who(input), safe(rule.id) + (shadow ? '~shadow' : '')), 'wx'));
+    const name = `${safe(rule.id)}-${createHash('sha1').update(String(rule.id)).digest('hex').slice(0, 8)}`;
+    closeSync(openSync(stateFile('hints', who(input), name + (shadow ? '~shadow' : '')), 'wx'));
     return true;
   } catch {
     return false;
@@ -146,8 +152,9 @@ async function pre(input) {
   const tool = input.tool_name;
   const real = isRealTraffic(input);
   if (SHELLS.has(tool) && real) {
-    // Only the start time: the command itself stays out of state files (it may hold a secret).
-    writeFileSync(callFile(input), JSON.stringify({ ts: Date.now() }));
+    // Only the start time: the command itself stays out of state files (it may hold a secret). A
+    // marker that can't be written costs the call's run time in the log, never the rules below.
+    try { writeFileSync(callFile(input), JSON.stringify({ ts: Date.now() })); } catch {}
     sweep();
   }
   const { rules } = await loadRules();
