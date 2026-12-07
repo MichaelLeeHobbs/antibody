@@ -886,7 +886,9 @@ function report(n, { rules, errors }) {
   const byTarget = notesByTarget(all90);
   const notesOn = (id) => byTarget.get(id) || [];
   const isFix = (n) => noteType(n) === 'fix';
-  const dismissed = (e) => notesOn(e.id).length > 0 && !notesOn(e.id).some(isFix);
+  // The hook's own class (`auto`, a runner that reported findings or a probe of a missing path)
+  // dismisses an event the same way, until a fix note says otherwise.
+  const dismissed = (e) => (notesOn(e.id).length > 0 || Boolean(e.auto)) && !notesOn(e.id).some(isFix);
   const allNotes = events.filter((e) => e.kind === 'note');
   const notes = allNotes.filter(isFix);
   const recov = all90.filter((e) => e.kind === 'recovery');
@@ -902,11 +904,13 @@ function report(n, { rules, errors }) {
   // hooks never chase it, so it would count against the rate by design.
   const everyIssue = listIssues({ archived: true });
   const allFailed = events.filter((e) => e.kind === 'failure' || e.kind === 'timeout');
-  const failed = allFailed.filter((e) => !findMatches(e, everyIssue).length);
+  const asked = allFailed.filter((e) => !e.auto);
+  const failed = asked.filter((e) => !findMatches(e, everyIssue).length);
   rate('failures', failed);
   rate('failures with a recovery', failed.filter((e) => recoveryOf.has(e.id)));
-  rate('stalls', events.filter((e) => e.kind === 'stall'));
-  if (allFailed.length > failed.length) p(`(${allFailed.length - failed.length} more failures matched a known issue and aren't counted.)`);
+  rate('stalls', events.filter((e) => e.kind === 'stall' && !e.auto));
+  if (asked.length > failed.length) p(`(${asked.length - failed.length} more failures matched a known issue and aren't counted.)`);
+  if (allFailed.length > asked.length) p(`(${allFailed.length - asked.length} more were classed by the hook as a test, lint or typecheck run doing its job, or a probe of a missing path, and weren't asked about.)`);
   const types = count(allNotes, noteType);
   p(`Answers: ${types.map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}. Events answered only as test or intended are left out of everything below.`);
 

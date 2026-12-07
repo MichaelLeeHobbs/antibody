@@ -74,7 +74,7 @@ if (event === 'PreToolUse' && typeof input.tool_name === 'string' && !ALWAYS.has
 // Loaded after that exit, so it costs little more than Node starting.
 const { spawn } = await import('node:child_process');
 const { createHash } = await import('node:crypto');
-const { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } = await import('../lib/events.mjs');
+const { append, autoClass, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } = await import('../lib/events.mjs');
 const { evaluate, loadRules, makeContext, namedInput, toolIndex } = await import('../lib/rules.mjs');
 const { findMatches, listIssues } = await import('../lib/issues.mjs');
 const { dialectFor, stages } = await import('../lib/shell.mjs');
@@ -229,10 +229,10 @@ async function pre(input) {
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });
 }
 
-function remember(input, ev, known) {
+function remember(input, ev, known, auto) {
   // Watch the next few calls in this session for the one that worked. ev is the redacted copy. A
   // watch that can't be written costs the recovery prompt, never what the failure hands back.
-  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow })); } catch {}
+  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, auto, left: config().recoveryWindow })); } catch {}
 }
 
 const isNote = (line) => line.includes('"kind":"note"');
@@ -256,10 +256,14 @@ function failure(input) {
   // goes through recall, so an issue with when.kind "interrupt" hands back its fix.
   const interrupt = Boolean(input.is_interrupt);
   const kind = interrupt ? 'interrupt' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
-  const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text) });
+  // A runner that reported findings, or a probe of a path that isn't there: logged in full (issues
+  // and the review still see it), asked about nowhere. A note can still reclassify it.
+  const auto = kind === 'failure' ? autoClass(tool, command, text) || undefined : undefined;
+  const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text), auto });
   if (kind === 'noise') return;
   const hits = findMatches(ev);
-  if (!interrupt) remember(input, ev, hits.length > 0);
+  if (!interrupt) remember(input, ev, hits.length > 0, auto);
+  if (auto && !hits.length) return;
   const lines = [];
   for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${i.fix || 'no fix recorded yet; see the issue file.'}`);
   // A path that isn't there: no rule can stop a wrong guess, so the tracked files or folders of that
@@ -364,7 +368,8 @@ async function post(input) {
         log(input, { kind: 'recovery', cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
         // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.
-        if (!m.known && !answered([m.event])) {
+        // A failure classed as test or intended was never asked about, so neither is its fix.
+        if (!m.known && !m.auto && !answered([m.event])) {
           context.push(tell(
             input,
             'recovery',
@@ -420,7 +425,7 @@ function stop(input) {
   const shown = new Set(s.shown || []);
   let issues;
   const known = (e) => findMatches(e, (issues ??= listIssues({ archived: true }))).length > 0;
-  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
+  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && !e.auto && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
   writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
   if (!open.length) return;
   const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 100)}\`\n  ${CLI} note ${e.id} "<the fix>"`);

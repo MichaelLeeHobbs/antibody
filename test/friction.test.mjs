@@ -65,7 +65,7 @@ test('friction: every number comes out of the event log as the hill-climb define
   assert.equal(m.started, 4);
   assert.equal(m.covPartial, false, 'bookkeeping began before the window');
   assert.deepEqual(m.t1, { toSubagents: 1, of: 3 });
-  assert.deepEqual(m.t2, { soft: 1, notes: 3, per100: 25 });
+  assert.deepEqual(m.t2, { soft: 1, notes: 3, per100: 25, auto: 0 });
   assert.deepEqual(m.t3, { wrong: 2, of: 4, passNow: 1, disputed: 1 }, 'b1 passes today, b2 was disputed, b3 and b4 stand');
   assert.equal(m.t4.chars, 200 * 3 + 100 + 300 + 500 + 150);
   assert.equal(m.t4.perSession, 1650 / 4);
