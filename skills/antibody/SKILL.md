@@ -45,7 +45,7 @@ Write the fix, not the story. If the note text has backticks or quotes, keep the
 
 `learned.md` is antibody's short list of learned rules, loaded with `CLAUDE.md`. The review keeps it for what has no trigger: a habit, a convention, a fact about this host. What it learned about one tool, command or input field is a hint instead, so a line you saw there before may now come with your first use of that tool.
 
-The review moves a line on evidence: the line stays while its hint is in shadow, leaves in the run that promotes the hint, and comes back, with the hint demoted, if the issue's failures rise in the 7 days after. A line that left this way is not added back because its issue recurs; the review writes a stronger rule. Don't edit `learned.md` or put a line back yourself. Note what you found and the review will act on it.
+The review moves a line on evidence: the line stays while its hint is in shadow, leaves in the run that promotes the hint, and comes back, with the hint demoted, if the issue's failures rise in the 7 days after (by at least 3, and by more than half per 100 sessions). A line that left this way is not added back because its issue recurs; the review writes a stronger rule. Don't edit `learned.md` or put a line back yourself. Note what you found and the review will act on it.
 
 ## When antibody itself is wrong
 
