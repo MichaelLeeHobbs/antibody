@@ -216,6 +216,7 @@ export default [
     id: 'gbw.tail-short-multi',
     tools: ['Bash'],
     action: 'rewrite',
+    quiet: true,
     message: 'This `tail` refuses the short `-N` form with more than one file, so antibody wrote it as `tail -n N`.',
     check(ctx) {
       for (const st of ctx.stages) {
