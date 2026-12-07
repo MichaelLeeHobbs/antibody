@@ -17,7 +17,8 @@ import { portGuard } from '../lib/port.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
-import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
+import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
+import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
 const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
@@ -54,9 +55,14 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         them (backs each file up first). Run it yourself: a
                                         Claude session is asked before it can apply
   doctor [--online]                     check the install: data folder, packs, rules, whether the
-                                        scheduled review can write its files, the plugin's
-                                        files against the release manifest; --online also checks
-                                        that manifest against the one published at the release tag
+                                        scheduled review can write its files, the helper scripts
+                                        antibody's files name, the plugin's files against the
+                                        release manifest; --online also checks that manifest
+                                        against the one published at the release tag
+  doctor --move-helpers                 copy the helper scripts antibody's files name from
+                                        ~/.claude/bin into the data folder's bin/ and point those
+                                        names at the copies (the originals stay); backs each file
+                                        up, and puts everything back if antibody test gets worse
   update-check                          look for a newer release now (antibody also looks once a
                                         day at session start; "updateCheck": false turns it off)
   whats-new [--all] [--seen]            the changelog since the release you last confirmed (--all:
@@ -111,8 +117,10 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   apply [<review date> <n>] [--dry-run] apply a review's patch: shows the diff, backs the files up,
                                         applies it, runs test and the patch's checks, and puts the
                                         files back if either gets worse. With no arguments, lists the
-                                        patches. A patch to anything outside the data folder and
-                                        ~/.claude/bin (CLAUDE.md, for one) asks a person first
+                                        patches. A patch to an instruction file outside the data
+                                        folder (CLAUDE.md, for one) asks a person first; one to any
+                                        other file outside it is not applied but printed as a repo
+                                        fix for the file's owner
   test                                  run every rule's own cases (exit 1 on any failure)
   snapshot                              copy local rules and guards aside, for replay --before
   replay [--before <snapshot>] [--days N]  re-run logged calls through the rules
@@ -174,6 +182,7 @@ const callText = (e) => (isShell(e) ? JSON.stringify(e.command) : `${e.tool} ${J
 function checkNewRule(r, rules) {
   if (!r.id || !/^[\w.-]+$/.test(r.id)) fail(`Each rule needs an id of letters, digits, dots or dashes: ${JSON.stringify(r).slice(0, 80)}`);
   if (typeof r.check !== 'undefined') fail(`${r.id}: data rules cannot carry code`);
+  if (namesSharedBin(JSON.stringify(r))) fail(`${r.id}: it names a script in ~/.claude/bin, which antibody doesn't own. Keep the helper in ${ownBinShown()} and name it by that path.`);
   if (rules.some((x) => x.id === r.id)) fail(`${r.id} already exists`);
   const wrong = vet(r);
   if (wrong.length) fail(`${r.id}: ${wrong.join('\n')}`);
@@ -182,6 +191,38 @@ function checkNewRule(r, rules) {
   const refused = lints.filter((x) => x.refuse);
   if (refused.length) fail(`${r.id}: ${refused.map((x) => x.message).join('\n')}`);
   for (const x of lints) say(`note: ${r.id}: ${x.message}`);
+}
+
+// `antibody test`'s failing count, so a change that makes it worse can be undone.
+function testRun() {
+  const r = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'test'], { encoding: 'utf8' });
+  const m = (r.stdout || '').match(/(\d+) rules, (\d+) failing/);
+  return { failing: m ? Number(m[2]) : Infinity, summary: m ? m[0] : `test didn't finish: ${(r.stderr || '').trim().split('\n')[0]}`, out: r.stdout };
+}
+
+// Writes each file ({ full, name, existed, after, crlf }) whole, backing up the one it replaces, and
+// copies each { src, dest, name }. Returns undo, which puts every file back and removes the new ones.
+function writeAll(files, copies = []) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const done = [];
+  for (const f of files) {
+    if (f.existed) {
+      f.backup = `${f.full}.antibody-backup-${stamp}`;
+      cpSync(f.full, f.backup);
+      say(`Backed up ${f.name} to ${f.backup}`);
+    } else ensureDir(dirname(f.full));
+    const tmp = `${f.full}.antibody-tmp`;
+    writeFileSync(tmp, f.crlf ? f.after.replace(/\n/g, '\r\n') : f.after);
+    renameSync(tmp, f.full);
+    done.push(f);
+  }
+  for (const c of copies) {
+    ensureDir(dirname(c.dest));
+    cpSync(c.src, c.dest);
+    say(`Copied ${c.src} to ${c.dest}`);
+    done.push({ full: c.dest });
+  }
+  return () => { for (const f of done) f.backup ? cpSync(f.backup, f.full) : rmSync(f.full, { force: true }); };
 }
 
 // The permission entries antibody needs in ~/.claude/settings.json. No entry names the plugin's
@@ -307,6 +348,26 @@ async function main() {
       // From `bug`: its draft becomes a public issue. A review transcript's path names the person's
       // folders and the session, and what doctor quotes from it is their session's text.
       const forBug = flag('--for-bug');
+      if (flag('--move-helpers')) {
+        const { moving, copies, files, conflicts } = planMove();
+        for (const c of conflicts) say(`not moved  ${c}: ${ownBinShown()}/${c} is a different file from ~/.claude/bin/${c}; compare them, keep the right one in ${ownBinShown()}, then run this again`);
+        if (!copies.length && !files.length) {
+          say(conflicts.length ? 'Nothing else to move.' : "No helper in ~/.claude/bin is named by antibody's files; nothing to move.");
+          process.exit(conflicts.length ? 1 : 0);
+        }
+        const before = testRun();
+        const undo = writeAll(files, copies);
+        const after = testRun();
+        if (after.failing > before.failing) {
+          undo();
+          say(after.out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('    ')).join('\n'));
+          fail(`antibody test got worse (${before.summary} before, ${after.summary} after), so every file is back as it was and nothing was copied.`);
+        }
+        append({ kind: 'note', text: `moved helper scripts into the data folder's bin/: ${moving.join(', ')}`, cwd: process.cwd() });
+        say(`Done: ${files.length} file(s) now name the helpers in ${ownBinShown()} (${files.map((f) => f.name).join(', ') || 'none needed'}). antibody test: ${after.summary}.`);
+        say("The originals in ~/.claude/bin stay where they are: the person's own files may call them.");
+        process.exit(conflicts.length ? 1 : 0);
+      }
       const p = paths();
       const problems = [];
       const ok = (s) => say(`ok    ${s}`);
@@ -324,6 +385,13 @@ async function main() {
       // A WARN, not a FAIL: the review runs doctor first and stops on a failure, and the review is
       // what would fix the rule.
       for (const r of rules.filter((x) => x.source === 'local')) for (const w of vet(r)) say(`WARN  rule ${r.id} in rules/${r.file}: ${w}; fix the file (antibody test fails it until then)`);
+      // Helper scripts (#104), WARNs the review fixes like the rule lines above.
+      const refs = helperRefs();
+      const shared = refs.filter((r) => r.shared && r.exists);
+      const list = (xs) => [...new Set(xs)].join(', ');
+      if (shared.length) say(`WARN  helpers in ~/.claude/bin, which antibody doesn't own: ${forBug ? `${new Set(shared.map((r) => r.name)).size} script(s)` : `${list(shared.map((r) => r.name))} (named in ${list(shared.map((r) => r.file))})`}; copy them into ${forBug ? "the data folder's bin/" : ownBinShown()} and repoint every name: ${CLI} doctor --move-helpers`);
+      for (const r of refs.filter((x) => !x.exists)) say(`WARN  helper missing: ${forBug ? 'a file in the data folder' : r.file} names ${forBug ? 'a script' : `${r.shared ? '~/.claude/bin' : ownBinShown()}/${r.name}`}, which doesn't exist; restore the script in ${forBug ? "the data folder's bin/" : ownBinShown()} or fix that file`);
+      if (refs.length && refs.every((r) => !r.shared && r.exists)) ok(`${new Set(refs.map((r) => r.name)).size} helper script(s) named, all in ${forBug ? "the data folder's bin/" : ownBinShown()}`);
       const untested = rules.filter((r) => !(r.cases?.fire || []).length);
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
       if (pluginDisabled()) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
@@ -705,14 +773,23 @@ async function main() {
       const [date, n] = args;
       if (!date) {
         const list = listProposals();
-        for (const p of list) say(`${(p.applied ? `applied ${p.applied.slice(0, 10)}` : 'open').padEnd(18)}  ${p.date} ${p.n}  ${p.title}`);
+        for (const p of list) say(`${(p.applied ? `applied ${p.applied.slice(0, 10)}` : p.repoFix ? 'repo fix' : 'open').padEnd(18)}  ${p.date} ${p.n}  ${p.title}`);
         say(list.length ? `To apply one: ${CLI} apply <date> <n>` : 'No proposals.');
         return;
       }
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d+$/.test(n || '')) fail('Usage: apply <review date> <n>, for example: apply 2026-11-05 2');
       let lp;
       try { lp = loadProposal(date, n); } catch (e) { fail(e.message); }
-      const { file, proposal, plan, files } = lp;
+      const { file, proposal, plan, files, repoFix } = lp;
+      if (repoFix) {
+        say(repoFixEntry(date, n, proposal, repoFix));
+        if (!dry && !proposal.repoFix) {
+          const p = JSON.parse(readText(file));
+          p.repoFix = new Date().toISOString();
+          writeFileSync(file, JSON.stringify(p, null, 2) + '\n');
+        }
+        fail(`\nNot applied: antibody patches only its own data folder (helper scripts go in ${ownBinShown()}). List the entry above under "Repo fixes"; write any edits to antibody's own files as a proposal of their own.`);
+      }
       say(`Proposal ${date} #${n}: ${proposal.title}${proposal.issue ? ` (${proposal.issue})` : ''}`);
       if (proposal.why) say(proposal.why);
       say('');
@@ -724,27 +801,9 @@ async function main() {
         say(`Dry run: nothing changed. To apply it: ${CLI} apply ${date} ${n}${person.length ? ` (it changes ${person.join(', ')}, so a person runs it or approves it)` : ''}`);
         return;
       }
-      const testRun = () => {
-        const r = spawnSync(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'test'], { encoding: 'utf8' });
-        const m = (r.stdout || '').match(/(\d+) rules, (\d+) failing/);
-        return { failing: m ? Number(m[2]) : Infinity, summary: m ? m[0] : `test didn't finish: ${(r.stderr || '').trim().split('\n')[0]}`, out: r.stdout };
-      };
       const before = testRun();
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const done = [];
-      for (const f of files) {
-        if (f.existed) {
-          f.backup = `${f.full}.antibody-backup-${stamp}`;
-          cpSync(f.full, f.backup);
-          say(`Backed up ${f.name} to ${f.backup}`);
-        } else ensureDir(dirname(f.full));
-        const tmp = `${f.full}.antibody-tmp`;
-        writeFileSync(tmp, f.crlf ? f.after.replace(/\n/g, '\r\n') : f.after);
-        renameSync(tmp, f.full);
-        done.push(f);
-      }
+      const undo = writeAll(files);
       const after = testRun();
-      const undo = () => { for (const f of done) f.backup ? cpSync(f.backup, f.full) : rmSync(f.full, { force: true }); };
       if (after.failing > before.failing) {
         undo();
         say(after.out.split('\n').filter((l) => l.startsWith('FAIL') || l.startsWith('    ')).join('\n'));

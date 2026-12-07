@@ -288,7 +288,7 @@ It is sent with `antibody share --submit <file> --as <login>` as a new public is
 - hints, for what it learned about one tool, command or input field;
 - `learned.md`, for what it learned that has no such trigger (never `~/.claude/CLAUDE.md`), kept under 3 KB;
 - porting a local guard into data rules, when every check ports and replay shows no change it didn't ask for;
-- code patches to antibody's own files: guard logic no data rule can express, and helper scripts in `~/.claude/bin` that agents call.
+- code patches to antibody's own files: guard logic no data rule can express, and helper scripts that agents call, kept in the data folder's `bin/`. A fix to a script anywhere else (`~/.claude/bin`, another plugin, a project) is listed as a repo fix for its owner, never patched. `antibody doctor` warns about helpers antibody's files still name in `~/.claude/bin` (`doctor --move-helpers` copies them over and repoints those names; the review runs it) and about any that name a script that isn't there.
 
 `learned.md` loads into every session, and into each subagent whose type loads `CLAUDE.md`, whether or not they touch what a line is about. So the review keeps it for knowledge with no trigger (a habit, a convention, a fact about the host) and turns every line that has one into a hint (see "Hints"): the line is the hint's message, the tool, command or input field it is about is the hint's `tools` and `match`, and the hint names the line's issue. What happens to the line:
 

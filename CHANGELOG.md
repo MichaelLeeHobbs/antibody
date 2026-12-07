@@ -2,6 +2,16 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
+## Unreleased
+
+- **antibody keeps its helper scripts in its own data folder, not the shared `~/.claude/bin`** ([#104](https://github.com/MichaelLeeHobbs/antibody/issues/104)). The review patched the helper scripts its rules and `learned.md` lines send sessions to in `~/.claude/bin`, a folder the person and other plugins use too. A script of the same name there could overwrite antibody's fix or be overwritten by it, and a cleanup of that folder left every rule naming it pointing at nothing, with no sign why. Now:
+  - **Helpers live in the data folder's `bin/`** (`~/.claude/antibody/bin`), and rules, hints, issue fixes and `learned.md` lines name them by that path. A proposal names one as `bin/<name>`, and its checks run it from there. `rule add` refuses a rule that names a script in `~/.claude/bin`.
+  - **`apply` never patches a script outside the data folder.** A patch to one (in `~/.claude/bin`, a hook, another plugin) changes nothing: `apply` prints it as a repo fix for the file's owner, marks the proposal `repo fix` in its list, and the review puts the entry under "Repo fixes". A patch that also edits antibody's own files is not applied either; the review writes those edits as a proposal of their own. `core.confirm-apply` no longer asks about such a patch, since nothing is written. A patch to an instruction file outside the data folder (`~/.claude/CLAUDE.md`, skills, agents) still needs the person, as before.
+  - **`antibody doctor` warns about helpers in two ways:** `WARN  helpers in ~/.claude/bin` lists the ones antibody's files (`learned.md`, rules, guards, issues) still name there, and `WARN  helper missing` names a file of antibody's that points at a script that doesn't exist, in either folder. `doctor --for-bug` gives only their counts.
+  - **`antibody doctor --move-helpers` moves them once:** it copies each named helper from `~/.claude/bin` into the data folder's `bin/` and points every name in antibody's files at the copy, keeping how it was written (`~` or a full path, slashes, the escapes in a regex). It backs up each file it rewrites, runs `antibody test` before and after, and puts everything back if that got worse, as `apply` does. The originals in `~/.claude/bin` stay, since your own files may call them. A helper whose name the data folder already holds as a different file is left as it is and listed. Review step 1 runs it when doctor prints the warning.
+
+By hand: nothing. The next review moves the helpers itself; to do it sooner, run `antibody doctor --move-helpers`.
+
 ## 0.11.0 (2026-12-07)
 
 - **A later call counts as the recovery of a failed one only when it runs the same command** ([#97](https://github.com/MichaelLeeHobbs/antibody/issues/97)). A shell call that worked was taken as the fix of the last failure when its first word matched, so `git log` after a failed `git push` asked for a fix note, showed in the report as what worked, and (since #62) took the failure off the Stop check. Now the two calls must run the same job:

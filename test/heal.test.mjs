@@ -231,25 +231,55 @@ test('apply: refuses stale patches and protected targets, and puts files back wh
 
 test('apply: a helper script patch needs checks, and a failed check puts the file back', () => {
   const { h, home } = setup();
-  const bin = join(h.env.CLAUDE_CONFIG_DIR, 'bin');
+  const bin = join(home, 'bin');
   mkdirSync(bin, { recursive: true });
   const helper = join(bin, 'shape.mjs');
   writeFileSync(helper, "console.log(JSON.stringify({ data: { issues: [] } }));\n");
-  const edit = { file: '~/.claude/bin/shape.mjs', find: '{ data: { issues: [] } }', replace: '{ issues: [] }' };
+  const edit = { file: 'bin/shape.mjs', find: '{ data: { issues: [] } }', replace: '{ issues: [] }' };
   proposal(home, 1, { title: 'no checks', edits: [edit] });
   const none = cli(h.env, 'apply', '2026-11-05', '1');
   assert.equal(none.code, 1);
   assert.match(none.err, /needs "checks" that run the script/);
-  proposal(home, 2, { title: 'wrong check', edits: [edit], checks: [{ run: ['~/.claude/bin/shape.mjs'], expect: '"data"' }] });
+  proposal(home, 2, { title: 'wrong check', edits: [edit], checks: [{ run: ['bin/shape.mjs'], expect: '"data"' }] });
   const bad = cli(h.env, 'apply', '2026-11-05', '2');
   assert.equal(bad.code, 1);
   assert.match(bad.out + bad.err, /doesn't match[\s\S]*check\(s\) failed, so the files are back/);
   assert.match(readFileSync(helper, 'utf8'), /data:/);
-  proposal(home, 3, { title: 'right check', edits: [edit], checks: [{ run: ['~/.claude/bin/shape.mjs'], expect: '^\\{"issues":\\[\\]\\}' }] });
+  proposal(home, 3, { title: 'right check', edits: [edit], checks: [{ run: ['bin/shape.mjs'], expect: '^\\{"issues":\\[\\]\\}' }] });
   const ok = cli(h.env, 'apply', '2026-11-05', '3');
   assert.equal(ok.code, 0, ok.out + ok.err);
   assert.match(ok.out, /1 check\(s\) passed/);
   assert.doesNotMatch(readFileSync(helper, 'utf8'), /data:/);
+  h.done();
+});
+
+test('apply: a patch to a script outside antibody\'s folder becomes a repo fix, not an edit', () => {
+  const { h, home } = setup();
+  const bin = join(h.env.CLAUDE_CONFIG_DIR, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const helper = join(bin, 'shape.mjs');
+  writeFileSync(helper, "console.log('old')\n");
+  const outside = { file: '~/.claude/bin/shape.mjs', find: "'old'", replace: "'new'" };
+  proposal(home, 1, { title: 'shape.mjs prints new', issue: 'AB-0007', why: 'It printed old.', edits: [outside], checks: [{ run: ['~/.claude/bin/shape.mjs'], expect: 'new' }] });
+  proposal(home, 2, { title: 'mixed', edits: [{ file: 'guards/demo.mjs', find: 'get takes keys positionally', replace: 'get takes keys as arguments' }, outside] });
+
+  const dry = cli(h.env, 'apply', '2026-11-05', '1', '--dry-run');
+  assert.equal(dry.code, 1);
+  assert.equal(JSON.parse(readFileSync(join(home, 'reviews', 'proposals', '2026-11-05-1.json'), 'utf8')).repoFix, undefined, 'a dry run records nothing');
+
+  const r = cli(h.env, 'apply', '2026-11-05', '1');
+  assert.equal(r.code, 1);
+  assert.match(r.out, /^Repo fix \(proposal 2026-11-05 #1, AB-0007\): shape\.mjs prints new\nIt printed old\.\nNot antibody's to patch: ~\/\.claude\/bin\/shape\.mjs is outside antibody's data folder\. The owner makes this change:\n {2}~\/\.claude\/bin\/shape\.mjs: replace\n {4}'old'\n {2}with\n {4}'new'/);
+  assert.match(r.err, /Not applied: antibody patches only its own data folder .* under "Repo fixes"/);
+  assert.equal(readFileSync(helper, 'utf8'), "console.log('old')\n", 'the script is not edited');
+  assert.deepEqual(readdirSync(bin), ['shape.mjs'], 'nor backed up');
+  assert.ok(JSON.parse(readFileSync(join(home, 'reviews', 'proposals', '2026-11-05-1.json'), 'utf8')).repoFix);
+  assert.match(cli(h.env, 'apply').out, /repo fix {12}2026-11-05 1 {2}shape\.mjs prints new/);
+
+  const mixed = cli(h.env, 'apply', '2026-11-05', '2');
+  assert.equal(mixed.code, 1);
+  assert.match(mixed.err, /write any edits to antibody's own files as a proposal of their own/);
+  assert.equal(readFileSync(join(home, 'guards', 'demo.mjs'), 'utf8'), GUARD, 'none of a mixed patch is applied');
   h.done();
 });
 
@@ -258,10 +288,12 @@ test('apply runs patches to antibody\'s own files unattended, and asks a person 
   cli(h.env, 'init');
   const home = h.env.ANTIBODY_HOME;
   const pre = (command, mode) => hook(h.env, { hook_event_name: 'PreToolUse', ...call('Bash', { command }, { permission_mode: mode }) });
-  proposal(home, 1, { title: 'own', edits: [{ file: 'learned.md', find: 'a', replace: 'b' }, { file: 'guards/x.mjs', find: 'a', replace: 'b' }, { file: '~/.claude/bin/helper.mjs', find: 'a', replace: 'b' }] });
+  proposal(home, 1, { title: 'own', edits: [{ file: 'learned.md', find: 'a', replace: 'b' }, { file: 'guards/x.mjs', find: 'a', replace: 'b' }, { file: 'bin/helper.mjs', find: 'a', replace: 'b' }] });
+  proposal(home, 4, { title: 'someone else\'s script', edits: [{ file: '~/.claude/bin/helper.mjs', find: 'a', replace: 'b' }] });
   proposal(home, 2, { title: 'global', edits: [{ file: 'learned.md', find: 'a', replace: 'b' }, { file: '~/.claude/CLAUDE.md', find: 'a', replace: 'b' }] });
   proposal(home, 3, { title: 'sneaky', edits: [{ file: '~/.claude/bin/../CLAUDE.md', find: 'a', replace: 'b' }] });
   assert.equal(pre('antibody apply 2026-11-05 1', 'auto'), null, 'antibody\'s own files');
+  assert.equal(pre('antibody apply 2026-11-05 4', 'dontAsk'), null, 'apply only prints a repo fix for it');
   const global = pre('antibody apply 2026-11-05 2', 'default');
   assert.equal(global.permissionDecision, 'ask');
   assert.match(global.permissionDecisionReason, /It changes: ~\/\.claude\/CLAUDE\.md\./);
