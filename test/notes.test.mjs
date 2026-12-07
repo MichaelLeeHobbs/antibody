@@ -61,7 +61,10 @@ test('the failure prompt offers --type test|intended, and the recovery asks for 
 
   const rec = hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'twg jira get MED-1' }), tool_response: 'ok' });
   assert.match(rec.additionalContext, new RegExp(`that worked after event ${id} failed \\(\`twg jira get --id MED-1\`\\)`));
-  assert.match(rec.additionalContext, new RegExp(`note ${id} "<what changed>"`));
+  assert.match(rec.additionalContext, new RegExp(`: antibody note ${id} "<what changed>"`));
+  assert.match(out.additionalContext, new RegExp(`: antibody note ${id} "<the fix>"`));
+  const ps = hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('PowerShell', { command: 'Get-Thing -Bad' }), error: 'Exit code 1\nerror: bad' });
+  assert.match(ps.additionalContext, /: node ".*antibody\.mjs" note e\w+ "<the fix>"/, 'PowerShell gets the full form');
   assert.match(rec.additionalContext, /--type test or --type intended/);
   assert.ok(events(h.env).some((e) => e.kind === 'recovery' && e.after === id));
 
@@ -69,6 +72,23 @@ test('the failure prompt offers --type test|intended, and the recovery asks for 
   const id2 = idIn(fail(h.env, 'gh pr view --bad').additionalContext);
   cli(h.env, 'note', id2, 'drop --bad');
   assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'gh pr view 3' }), tool_response: 'ok' }), null);
+  h.done();
+});
+
+test('a recovery follows only a failed shell call with a command, and a failed Read does not end the watch on an earlier shell failure', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const ok = (command) => hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command }), tool_response: 'ok' });
+  const failRead = () => hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Read', { file_path: '/repo/nope.md' }), error: 'File does not exist.' });
+  failRead();
+  for (const c of ['FOO=1', '# a comment', '']) assert.equal(ok(c), null, `\`${c}\` is not the recovery of a failed Read`);
+  const id = idIn(fail(h.env, 'twg jira get --id MED-1').additionalContext);
+  failRead();
+  assert.match(ok('twg jira get MED-1').additionalContext, new RegExp(`that worked after event ${id} failed`), 'the shell failure\'s watch outlived the failed Read');
+  const failedNameless = idIn(fail(h.env, 'FOO=1').additionalContext);
+  assert.equal(ok('BAR=2'), null, 'a failed shell call with no command name arms no watch');
+  assert.deepEqual(events(h.env).filter((e) => e.kind === 'recovery').map((e) => e.after), [id]);
+  assert.ok(failedNameless);
   h.done();
 });
 
@@ -97,8 +117,9 @@ test('Stop blocks once for unnoted failures and never loops', () => {
   const first = stop(h.env);
   assert.equal(first.decision, 'block');
   assert.match(first.reason, /2 failed calls in this session have no note yet/);
-  assert.match(first.reason, new RegExp(`- ${a} Bash: \`ls src/\\*\\.zz\`\\n  node ".*antibody\\.mjs" note ${a} "<the fix>"`));
-  assert.match(first.reason, new RegExp(`note ${b} `));
+  assert.match(first.reason, new RegExp(`- ${a} Bash: \`ls src/\\*\\.zz\`\\n- ${b} Bash: \`pnpm lint\`\\n`), 'one line per event');
+  assert.match(first.reason, /antibody note <id> "<the fix>"/, 'the note command is said once, by its short name');
+  assert.doesNotMatch(first.reason, /antibody\.mjs/);
   assert.doesNotMatch(first.reason, new RegExp(c), 'a noted failure is not listed');
   assert.doesNotMatch(first.reason, /make/, 'another session\'s failure is not listed');
   assert.match(first.reason, /--type test .* --type intended/);
@@ -163,8 +184,16 @@ test('Stop: test and intended answers count, non-shell failures show their error
   for (let k = 0; k < 10; k++) fail(h.env, `cmd${k} --x`);
   const many = stop(h.env);
   assert.match(many.reason, /10 failed calls/);
-  assert.equal((many.reason.match(/ note e\w+ "<the fix>"/g) || []).length, 8);
+  assert.equal((many.reason.match(/^- e\w+ /gm) || []).length, 8);
   assert.match(many.reason, /- and 2 more/);
+  // Eight listed calls cost about 100 characters each in the old shape (a command line plus a note
+  // line with the plugin's full path); one line each now.
+  assert.ok(many.reason.length < 8 * 100, `listing of 8 is ${many.reason.length} characters`);
+
+  // A PowerShell call anywhere in the list gets the full form, which works in either shell.
+  fail(h.env, 'cargo test');
+  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('PowerShell', { command: 'Get-Thing -Bad' }), error: 'Exit code 1\nerror: bad' });
+  assert.match(stop(h.env).reason, /: node ".*antibody\.mjs" note <id> "<the fix>"/);
   h.done();
 });
 
@@ -208,7 +237,8 @@ test('the report shows the note rate, lists recovered-but-not-noted pairs, and l
   cli(h.env, 'note', red, 'test: a real failing test in the project');
   const meant = idIn(fail(h.env, 'test -f missing.txt', 'Exit code 1\nerror: missing').additionalContext);
   cli(h.env, 'note', meant, '--type', 'intended', 'checking it is gone');
-  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch s.ts', run_in_background: true }), tool_response: 'Command running in background with ID: bash_1' });
+  // Moved to the background by Claude Code, so its stop is asked about (one started there on purpose isn't).
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch s.ts' }), tool_response: { stdout: '', backgroundTaskId: 'bash_1', timedOutAfterMs: 120000 } });
   const st = events(h.env);
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_1' }), tool_response: 'stopped' });
   const stall = events(h.env).filter((e) => !st.some((x) => x.id === e.id)).find((e) => e.kind === 'stall');
