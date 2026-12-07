@@ -2,7 +2,7 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, norm, paths, under } from '../../lib/config.mjs';
-import { DIALECT, flagValue, hasFlag, stages } from '../../lib/shell.mjs';
+import { DIALECT, dialectFor, flagValue, hasFlag, stages } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
 import { ON_COMMAND, ON_RULE, SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
 
@@ -38,8 +38,40 @@ function runText(ctx) {
     if (RUNNERS.has(st.name) || (st.name === 'cmd' && opt(/^\/[ck]$/i)) || (/^(?:pwsh|powershell)$/.test(st.name) && opt(/^-(?:c|command)$/i)) || (/^(?:sh|bash|zsh|dash|ksh)$/.test(st.name) && opt(/^-[a-z]*c$/))) out.push(st.orig);
   }
   const c = String(ctx.command || '');
-  for (const m of c.matchAll(/\$\(([^()]{0,4000})\)/g)) out.push(m[1]);
+  out.push(...substitutions(c));
   if (ctx.tool !== 'PowerShell') for (const m of c.matchAll(/`([^`]{0,4000})`/g)) out.push(m[1]);
+  return out;
+}
+// The text of every $(...) in a command, nested ones too, each read over a bounded window.
+function substitutions(c) {
+  const out = [];
+  for (let i = c.indexOf('$('); i >= 0 && out.length < 50; i = c.indexOf('$(', i + 2)) {
+    let depth = 0;
+    let k = i + 1;
+    for (; k < c.length && k < i + 4000; k++) {
+      if (c[k] === '(') depth++;
+      else if (c[k] === ')' && --depth === 0) break;
+    }
+    out.push(c.slice(i + 2, k));
+  }
+  return out;
+}
+// The parser leaves a loop's, an if's or a group's keyword at the front of the stage that holds its
+// first command (`do gh issue create ...`), so that command is read again without it.
+const LEAD = /^\s*(?:(?:do|then|else|elif|!|\{)\s+|\(+\s*)/;
+// Every command a call runs: allStages(), the commands inside loop and if bodies and groups, and those
+// in the text runText() finds ($(...), backticks, eval, sh -c).
+function runStages(ctx) {
+  const dialect = dialectFor(ctx.tool);
+  const out = [];
+  const add = (list, depth) => {
+    for (const st of list) {
+      out.push(st);
+      if (depth < 4 && LEAD.test(st.orig)) add(stages(st.orig.replace(LEAD, ''), dialect), depth + 1);
+    }
+  };
+  add(allStages(ctx), 0);
+  for (const t of runText(ctx)) add(stages(t.slice(0, 20000), dialect), 0);
   return out;
 }
 // The text names antibody, then `share` and `flag` as an argument of its own, with no command
@@ -275,17 +307,30 @@ export default [
     action: 'ask',
     message: 'This files a public GitHub issue about antibody. The person asks for that and reads the draft first, so antibody asks them before it goes out.',
     check(ctx) {
-      const files = ctx.stages.some((st) => {
+      const files = runStages(ctx).some((st) => {
         const i = antibodyAt(st);
-        if (i >= 0) return st.argv[i + 1] === 'bug' && st.argv.includes('--submit');
+        if (i >= 0 && st.argv[i + 1] === 'bug' && st.argv.includes('--submit')) return true;
         // gh straight at antibody's repo, as a way around the bug command.
-        return st.name === 'gh' && st.argv[1] === 'issue' && st.argv[2] === 'create' && /michaelleehobbs\/antibody\b/i.test(st.argv.join(' '));
+        const g = runsAt(st, isGh);
+        return g >= 0 && st.argv[g + 1] === 'issue' && st.argv[g + 2] === 'create' && /michaelleehobbs\/antibody\b/i.test(st.argv.join(' '));
       });
       return files ? { action: 'ask', message: this.message } : null;
     },
     cases: {
-      fire: ['antibody bug --submit /tmp/b.md --title "x"', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.4.0/bin/antibody.mjs" bug --submit b.md --title x', 'gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file b.md', { tool: 'PowerShell', command: 'antibody bug --submit b.md --title x' }],
-      pass: ['antibody bug --out /tmp/b.md', 'antibody bug --event e123abc456', 'gh issue create --repo someone/else --title x', 'gh issue list --repo MichaelLeeHobbs/antibody'],
+      fire: [
+        'antibody bug --submit /tmp/b.md --title "x"', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.4.0/bin/antibody.mjs" bug --submit b.md --title x', 'gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file b.md', { tool: 'PowerShell', command: 'antibody bug --submit b.md --title x' },
+        // #98: issues #57 to #67 were filed by the first of these, a shape the rule never looked inside.
+        'for k in a b c; do url=$(gh issue create --repo MichaelLeeHobbs/antibody --title "$(cat t)" --body-file f); echo "$k ${url##*/}"; done',
+        'for k in a b; do gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f; done', 'while read t; do gh issue create -R MichaelLeeHobbs/antibody --title "$t" --body-file f; done < titles',
+        'url=$(gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f)', 'echo `gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f`', 'if true; then antibody bug --submit b.md --title x; fi',
+        '{ gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f; }', '(gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f)', 'timeout 60 gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f',
+        'bash -c "gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file f"',
+      ],
+      pass: [
+        'antibody bug --out /tmp/b.md', 'antibody bug --event e123abc456', 'gh issue create --repo someone/else --title x', 'gh issue list --repo MichaelLeeHobbs/antibody',
+        'for k in 1 2; do gh issue view $k --repo MichaelLeeHobbs/antibody; done', 'n=$(gh issue list --repo MichaelLeeHobbs/antibody --json number)', 'if true; then gh issue create --repo someone/else --title x; fi',
+        'git commit -m "gh issue create --repo MichaelLeeHobbs/antibody"', 'echo "for k in a; do gh issue create --repo MichaelLeeHobbs/antibody; done"',
+      ],
     },
   },
   {
