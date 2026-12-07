@@ -552,7 +552,7 @@ test('the sweep removes old markers from every state folder but snapshots, each 
     utimesSync(f, ago(days), ago(days));
   };
   // [folder, a marker this old goes, a marker this old stays]
-  const ages = [['calls', 3, 1], ['sessions', 3, 1], ['bg', 8, 6], ['plans', 31, 13], ['stop', 31, 13]];
+  const ages = [['calls', 3, 1], ['sessions', 3, 1], ['errors', 3, 1], ['bg', 8, 6], ['plans', 31, 13], ['stop', 31, 13]];
   for (const [dir, gone, kept] of ages) {
     put(join(dir, 'old.json'), gone);
     put(join(dir, 'new.json'), kept);
