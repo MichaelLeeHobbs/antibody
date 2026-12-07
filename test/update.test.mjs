@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { CLI, HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { compareVersions } from '../lib/update.mjs';
+import { QUESTION, WEEKLY_ASK } from '../lib/share.mjs';
 
 const VERSION = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
 
@@ -113,8 +114,9 @@ test('session start reminds about an overdue review, in three sessions a day', (
   const h = tempHome();
   const home = h.env.ANTIBODY_HOME;
   const env = { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' };
-  // Caught up on what's new, so only the review reminder can speak.
+  // Caught up on what's new and asked about field reports, so only the review reminder can speak.
   writeState(h, { seenVersion: VERSION });
+  writeFileSync(join(home, 'state', 'share.json'), JSON.stringify({ question: new Date().toISOString() }));
   writeFileSync(join(home, 'events.jsonl'), '');
   assert.equal(start(env), null, 'a fresh install gets two days');
   const ago = (d) => new Date(Date.now() - d * 864e5).toISOString();
@@ -210,7 +212,7 @@ test('what\'s new with nothing by hand shows once; a fresh install has nothing t
   rmSync(home, { recursive: true });
   assert.equal(start(env), null, 'no data folder, no notice');
   assert.equal(cli(env, 'init').code, 0);
-  assert.equal(start(env), null, 'init counts as caught up');
+  assert.equal(start(env).systemMessage, QUESTION, 'init counts as caught up: the field report question is all a new data folder hears');
   env = fakePlugin(h, '0.8.0', LOG.replace('## Unreleased', '## 0.8.0 (2027-01-01)'));
   assert.match(start(env).systemMessage, /^antibody is now 0\.8\.0 and has a step for you: later\.\n/);
   h.done();
@@ -226,4 +228,233 @@ test('schedule leads with the desktop app and prints a PowerShell-safe Windows c
     assert.doesNotMatch(out, /\\"/, 'no cmd.exe-style escapes');
   }
   h.done();
+});
+
+// Field reports at session start (#54). Every test runs on a data folder made by init, with the
+// update check off and its notes read, so only the field report parts can speak.
+const DAY = 864e5;
+const daysAgo = (d) => new Date(Date.now() - d * DAY).toISOString();
+const begin = (env, extra = {}) => {
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd: '/repo', ...extra }), env, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout ? JSON.parse(r.stdout) : null;
+};
+const said = (env, extra) => begin(env, extra)?.systemMessage ?? '';
+function reports({ share, state = { question: daysAgo(30) } } = {}) {
+  const h = tempHome();
+  const env = { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' };
+  assert.equal(cli(env, 'init', '--packs', '').code, 0);
+  const home = env.ANTIBODY_HOME;
+  if (share !== undefined) writeFileSync(join(home, 'config.json'), JSON.stringify({ packs: [], share }));
+  if (state) writeFileSync(join(home, 'state', 'share.json'), JSON.stringify(state));
+  const shareState = () => JSON.parse(readFileSync(join(home, 'state', 'share.json'), 'utf8'));
+  return {
+    h,
+    env,
+    // The log: a session start and what happened in it, `hours` back.
+    log: (...evs) => writeFileSync(join(home, 'events.jsonl'), evs.map((e) => JSON.stringify(e)).join('\n') + '\n'),
+    shareState,
+    // Every stored date in state/share.json moved back by `days`, as if they had passed.
+    pass: (days) => {
+      const s = shareState();
+      const back = (iso) => new Date(Date.parse(iso) - days * DAY).toISOString();
+      writeFileSync(join(home, 'state', 'share.json'), JSON.stringify({ ...s, asked: s.asked && back(s.asked), round: (s.round || []).map(back) }));
+    },
+  };
+}
+const logged = (kind, hoursAgo, extra = {}) => ({ id: `e${kind}${hoursAgo}`, ts: new Date(Date.now() - hoursAgo * 36e5).toISOString(), kind, session_id: 'old', ...extra });
+const week = [logged('session', 30), logged('failure', 29, { tool: 'Bash', command: 'make', error: 'Exit code 2' })];
+
+test('with share absent or false, no session start says anything about reports, whatever the dates', () => {
+  for (const share of [undefined, false]) {
+    for (const state of [{ question: daysAgo(30) }, { question: daysAgo(30), asked: daysAgo(8) }, { question: daysAgo(400), asked: daysAgo(100), round: [daysAgo(50)] }]) {
+      const r = reports({ share, state });
+      r.log(...week, logged('error', 5, { hook: 'PreToolUse', name: 'TypeError' }), logged('block', 4, { rule: 'core.stdin-hang', action: 'deny' }));
+      for (let i = 0; i < 3; i++) assert.doesNotMatch(said(r.env), /field report|antibody share|\/antibody:share/i, `${share} ${JSON.stringify(state)}`);
+      r.pass(30);
+      assert.doesNotMatch(said(r.env), /field report/i);
+      r.h.done();
+    }
+  }
+});
+
+test('the weekly ask: once a day on up to three days, then not until 7 days after the last of them', () => {
+  const r = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
+  r.log(...week);
+  const first = begin(r.env);
+  assert.equal(first.systemMessage, WEEKLY_ASK, 'the ask, and nothing else');
+  assert.match(first.hookSpecificOutput.additionalContext, /Never start \/antibody:share yourself/);
+  assert.equal(said(r.env), '', 'a second session the same day');
+  r.pass(1);
+  assert.equal(said(r.env), WEEKLY_ASK, 'the next day\'s first session');
+  assert.equal(said(r.env), '');
+  r.pass(1);
+  assert.equal(said(r.env), WEEKLY_ASK, 'the third day');
+  r.pass(1);
+  assert.equal(said(r.env), '', 'three days used: none on the fourth');
+  r.pass(5);
+  assert.equal(said(r.env), '', 'six days after the last showing');
+  r.pass(1);
+  assert.equal(said(r.env), WEEKLY_ASK, 'seven days after the last showing, a new round');
+  assert.equal(r.shareState().round.length, 1);
+  r.h.done();
+});
+
+test('the weekly ask waits a week after share --on, and a week after a report is sent', () => {
+  const r = reports({ state: null });
+  r.log(...week);
+  assert.equal(cli(r.env, 'share', '--on').code, 0);
+  assert.equal(said(r.env), '', 'turned on today: no ask');
+  r.pass(6);
+  assert.equal(said(r.env), '', 'six days later');
+  r.pass(1);
+  r.log(...week);
+  assert.equal(said(r.env), WEEKLY_ASK, 'seven days later');
+  writeFileSync(join(r.env.ANTIBODY_HOME, 'state', 'share.json'), JSON.stringify({ ...r.shareState(), sent: [{ date: new Date().toISOString(), url: 'https://github.com/MichaelLeeHobbs/antibody/issues/1' }] }));
+  r.pass(1);
+  assert.equal(said(r.env), '', 'a report went out after the ask: the next round counts from it');
+  r.h.done();
+});
+
+test('the weekly ask needs something to report: hint hits alone are not, one error event is', () => {
+  const r = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
+  r.log(logged('session', 30), logged('hint', 29, { rule: 'local.h', action: 'hint' }), logged('shadow', 28, { rule: 'local.s', action: 'hint' }), logged('failure', 24 * 9, { tool: 'Bash' }));
+  assert.equal(said(r.env), '', 'hints only, and a failure from before the window');
+  r.log(logged('session', 30), logged('error', 29, { hook: 'PostToolUse', name: 'TypeError' }));
+  assert.equal(said(r.env), WEEKLY_ASK, 'a crash of antibody\'s own');
+  r.h.done();
+  const quiet = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
+  quiet.log(logged('failure', 29, { tool: 'Bash' }));
+  assert.equal(said(quiet.env), '', 'no logged session start in the window');
+  quiet.h.done();
+});
+
+test('only a session\'s own start shows the weekly ask: not after a compaction, a clear or a resume, and never in a subagent', () => {
+  const r = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
+  r.log(...week);
+  for (const source of ['compact', 'clear', 'resume']) assert.equal(said(r.env, { source }), '', source);
+  assert.equal(said(r.env, { agent_id: 'agent-7', agent_type: 'Explore' }), '', 'a subagent');
+  assert.deepEqual(r.shareState().round ?? [], [], 'none of them used up the day');
+  assert.equal(said(r.env), WEEKLY_ASK);
+  r.h.done();
+});
+
+test('friction counts the weekly ask\'s characters once, out of the one said event of its session start', () => {
+  const r = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
+  r.log(...week);
+  mkdirSync(join(r.env.ANTIBODY_HOME, 'reviews'), { recursive: true });
+  writeFileSync(join(r.env.ANTIBODY_HOME, 'state', 'review.json'), JSON.stringify({ firstSeen: daysAgo(3) }));
+  const res = begin(r.env);
+  const out = res.systemMessage;
+  assert.ok(out.includes(WEEKLY_ASK) && /review last ran never/.test(out), 'the ask goes out in the same message as the other notices');
+  // What the session is told to do with the notices, ASK_HOW included, rides along in additionalContext.
+  const how = res.hookSpecificOutput.additionalContext.split('\n').at(-1);
+  assert.match(how, /Never start \/antibody:share yourself/);
+  const starts = events(r.env, { all: true }).filter((e) => e.kind === 'said');
+  assert.equal(starts.length, 1, 'one said event');
+  assert.equal(starts[0].chars, out.length + how.length, 'the notices and what the session is told to do with them');
+  assert.equal(starts[0].parts['share-ask'], WEEKLY_ASK.length);
+  assert.equal(starts[0].parts.instructions, how.length);
+  const f = cli(r.env, 'friction').out;
+  assert.match(f, new RegExp(`share-ask 1x ${WEEKLY_ASK.length}\\b`));
+  assert.match(f, new RegExp(`instructions 1x ${how.length}\\b`));
+  assert.match(f, new RegExp(`session-start 1x ${out.length - WEEKLY_ASK.length}\\b`), 'the rest of the message, once');
+  r.h.done();
+});
+
+test('dates in state/share.json later than now (a clock set back, a synced folder) never give a second ask the same day', () => {
+  const tomorrow = new Date(Date.now() + DAY).toISOString();
+  const r = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(20), round: [tomorrow] } });
+  r.log(...week);
+  for (let i = 0; i < 3; i++) assert.equal(said(r.env), '', `a showing dated tomorrow counts as today (${i})`);
+  r.h.done();
+  for (const state of [{ question: daysAgo(30), asked: new Date(Date.now() + 30 * DAY).toISOString() }, { question: daysAgo(30), asked: daysAgo(20), sent: [{ date: tomorrow, url: 'x' }] }]) {
+    const f = reports({ share: true, state });
+    f.log(...week);
+    assert.equal(said(f.env), '', JSON.stringify(state));
+    f.h.done();
+  }
+});
+
+test('a session start that finds another deciding says nothing about reports; a lock left by a dead process is taken after a minute', () => {
+  const r = reports({ state: null });
+  r.log(...week);
+  const lock = join(r.env.ANTIBODY_HOME, 'state', 'share.lock');
+  writeFileSync(lock, '');
+  assert.equal(said(r.env), '', 'another start holds the lock');
+  assert.ok(existsSync(lock), 'and it is left to its holder');
+  const old = new Date(Date.now() - 2 * 60000);
+  utimesSync(lock, old, old);
+  assert.equal(said(r.env), QUESTION);
+  assert.ok(!existsSync(lock), 'released');
+  r.h.done();
+});
+
+test('a state/share.json that can\'t be read asks nothing: not the question, and the weekly gate starts again', () => {
+  const absent = reports({ state: null });
+  absent.log(...week);
+  writeFileSync(join(absent.env.ANTIBODY_HOME, 'state', 'share.json'), '{"question":');
+  assert.equal(said(absent.env), '', 'the question may have been shown: it isn\'t shown again');
+  assert.equal(cli(absent.env, 'share', '--question').out, '');
+  absent.h.done();
+  const on = reports({ share: true, state: null });
+  on.log(...week);
+  writeFileSync(join(on.env.ANTIBODY_HOME, 'state', 'share.json'), '[');
+  assert.equal(said(on.env), '');
+  assert.ok(Date.now() - Date.parse(on.shareState().asked) < 60000, 'counted from now');
+  on.h.done();
+});
+
+test('a session started in the data folder (the scheduled review) never uses up the question or a showing of the weekly ask', () => {
+  const r = reports({ state: null });
+  r.log(...week);
+  const home = r.env.ANTIBODY_HOME;
+  const file = join(home, 'state', 'share.json');
+  const inside = [home, join(home, 'reviews'), home.replace(/\\/g, '/') + '/'];
+  if (process.platform === 'win32') inside.push(home.toUpperCase());
+  for (const cwd of inside) {
+    assert.equal(said(r.env, { cwd }), '', cwd);
+    assert.equal(existsSync(file), false, `nothing recorded for ${cwd}`);
+  }
+  assert.equal(said(r.env, { cwd: `${home}-other` }), QUESTION, 'a folder that only starts with its name is elsewhere');
+  r.h.done();
+  // The same folder by another road: on Windows an administrative share or a \\?\ path, elsewhere a
+  // symbolic link to the data folder.
+  const far = reports({ state: null });
+  far.log(...week);
+  const h2 = far.env.ANTIBODY_HOME;
+  const roads = [];
+  if (process.platform === 'win32') {
+    roads.push(`\\\\?\\${h2}`, join(h2, 'reviews').replace(/^([A-Za-z]):/, (m, d) => `\\\\localhost\\${d}$`));
+  } else {
+    const link = join(far.h.dir, 'linked');
+    symlinkSync(h2, link);
+    roads.push(link, join(link, 'reviews'));
+  }
+  for (const cwd of roads) {
+    assert.equal(said(far.env, { cwd }), '', cwd);
+    assert.equal(existsSync(join(h2, 'state', 'share.json')), false, `nothing recorded for ${cwd}`);
+  }
+  far.h.done();
+  const on = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
+  on.log(...week);
+  const before = readFileSync(join(on.env.ANTIBODY_HOME, 'state', 'share.json'), 'utf8');
+  assert.equal(said(on.env, { cwd: on.env.ANTIBODY_HOME }), '');
+  assert.equal(readFileSync(join(on.env.ANTIBODY_HOME, 'state', 'share.json'), 'utf8'), before, 'state/share.json unchanged');
+  assert.equal(said(on.env), WEEKLY_ASK, 'the next start elsewhere');
+  on.h.done();
+});
+
+test('an existing install hears the question in one session start and never again, answered or not', () => {
+  for (const answer of [null, '--off', '--on']) {
+    const r = reports({ state: null });
+    r.log(...week);
+    const first = begin(r.env);
+    assert.equal(first.systemMessage, QUESTION);
+    assert.match(first.hookSpecificOutput.additionalContext, /field report question on word for word/);
+    if (answer) assert.equal(cli(r.env, 'share', answer).code, 0);
+    for (let i = 0; i < 3; i++) assert.doesNotMatch(said(r.env), /antibody can ask you once a week/, String(answer));
+    assert.equal(cli(r.env, 'share', '--question').out, '', 'setup afterwards asks nothing either');
+    r.h.done();
+  }
 });
