@@ -376,6 +376,17 @@ const answered = (ids) => {
 
 // commandHead() falls back to the tool's name when no stage names a command (`FOO=1`, a comment).
 const named = (tool, command) => SHELLS.has(tool) && typeof command === 'string' && commandHead(tool, command) !== tool;
+// Whether a later call reruns the failed one's command (#97). The heads are equal, or the shorter one,
+// of two words or more, starts the longer: a head stops at the first flag, so `git push origin x`
+// retried as `git push -u origin x` has the head `git push`. A one-word head (`git -C d log`, `node
+// --test`) would start every head of that command, so it matches only itself. Over the 728 recoveries
+// logged up to 2026-12-07, a looser match on two words added about three false recoveries for each
+// real one, and a false one also drops the failure from the Stop check; a missed one is asked there.
+function sameCommand(a, b) {
+  if (a === b) return true;
+  const [short, long] = a.length <= b.length ? [a.split(' '), b.split(' ')] : [b.split(' '), a.split(' ')];
+  return short.length >= 2 && short.every((w, i) => long[i] === w);
+}
 
 const ANSWER_TYPES = 'If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
 const oneLine = (s, n = 120) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -507,11 +518,10 @@ async function post(input) {
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
-      const head = (c) => commandHead(tool, c).split(' ')[0];
       // m.command was redacted when saved; compare like with like.
       const now = redact(ti.command);
       // A watch written before only named shell calls armed one may hold no command.
-      if (named(tool, now) && named(tool, m.command) && head(now) === head(m.command) && now !== m.command) {
+      if (named(tool, now) && named(tool, m.command) && sameCommand(commandHead(tool, now), commandHead(tool, m.command)) && now !== m.command) {
         log(input, { kind: 'recovery', cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
         // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.

@@ -400,7 +400,7 @@ test('a rule hit, a failure and a recovery name the agent type and the call they
   const sub = { agent_id: 'agent-7', agent_type: 'Explore' };
   hook(h.env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'grep -n TODO' }, { ...sub, tool_use_id: 'toolu_block' }) });
   hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'curl x' }, { ...sub, tool_use_id: 'toolu_fail' }), error: 'Exit code 7\nerror: no route' });
-  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'curl y' }, { ...sub, tool_use_id: 'toolu_ok' }), tool_response: 'ok' });
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'curl x --retry 3' }, { ...sub, tool_use_id: 'toolu_ok' }), tool_response: 'ok' });
   // The main session, in a hook input with no tool_use_id.
   hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'wget x' }, { tool_use_id: undefined }), error: 'Exit code 4\nerror: no route' });
 
@@ -478,7 +478,7 @@ function drive(env, { sub = {}, spawned = false } = {}) {
     raw(env, { hook_event_name: 'PreToolUse', ...bash('t2', 'tail -5 a.log b.log') }).stdout,
     raw(env, { hook_event_name: 'PreToolUse', ...bash('t3', 'ls') }).stdout,
     raw(env, { hook_event_name: 'PostToolUseFailure', ...bash('t4', 'curl x', agent), error: 'Exit code 7\nerror: no route' }).stdout,
-    raw(env, { hook_event_name: 'PostToolUse', ...bash('t5', 'curl y', agent), tool_response: 'ok' }).stdout,
+    raw(env, { hook_event_name: 'PostToolUse', ...bash('t5', 'curl x --retry 3', agent), tool_response: 'ok' }).stdout,
     raw(env, { hook_event_name: 'PostToolUse', ...base, tool_name: 'TaskStop', tool_use_id: 't6', tool_input: { task_id: 'bg1' }, tool_response: 'ok' }).stdout,
     raw(env, { hook_event_name: 'SubagentStop', ...base, ...agent }).stdout,
   );
