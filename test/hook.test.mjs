@@ -538,3 +538,28 @@ test('a hit keeps the file path only on a file-write tool or for a rule that mat
   assert.doesNotMatch(rawLog(h), /UNNAMED/);
   h.done();
 });
+
+test('a config.json that is not an object, or holds a field of the wrong shape, keeps core\'s rules on and doctor names it', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const cfg = join(h.env.ANTIBODY_HOME, 'config.json');
+  const bad = [['null', /not an object/], ['[]', /not an object/], ['"core"', /not an object/], ['{"packs":null}', /"packs"/], ['{"packs":"core"}', /"packs"/], ['{"protect":null,"promote":"x","ruleState":[]}', /"promote"/], ['{"protect":{"plugin":"allow"}}', /"protect\.plugin" takes "ask", "deny", "warn"/], ['{"ruleState":{"core.protect-plugin":"enforced","core.stdin-hang":true}}', /"ruleState\.core\.protect-plugin" takes "enforce"/]];
+  for (const [text, why] of bad) {
+    writeFileSync(cfg, text);
+    assert.equal(pre(h, 'Write', { file_path: join(ROOT, 'hooks', 'hook.mjs'), content: 'x' })?.permissionDecision, 'deny', `core.protect-plugin still denies with config.json ${text}`);
+    assert.equal(pre(h, 'Bash', { command: 'grep -n TODO' })?.permissionDecision, 'deny', `core.stdin-hang still denies with config.json ${text}`);
+    const doc = cli(h.env, 'doctor');
+    assert.equal(doc.code, 1, `doctor fails on config.json ${text}`);
+    assert.match(doc.out, why, `doctor names what is wrong with ${text}`);
+    assert.equal(cli(h.env, 'test').code, 0, `antibody test runs with config.json ${text}`);
+  }
+  writeFileSync(cfg, '{"packs":["protect-settings",5],"redact":["sekrit-\\\\w+",42]}');
+  assert.equal(pre(h, 'Edit', { file_path: join(h.env.CLAUDE_CONFIG_DIR, 'settings.json'), old_string: 'a', new_string: 'b' }, { permission_mode: 'default' })?.permissionDecision, 'ask', 'a list keeps its strings when one entry is bad');
+  assert.match(cli(h.env, 'doctor').out, /"packs" holds 5, which is not a string/);
+  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'deploy sekrit-abc' }), error: 'Exit code 2\nboom' });
+  assert.doesNotMatch(rawLog(h), /sekrit-abc/, 'the good redact pattern still redacts');
+  writeFileSync(cfg, 'null');
+  assert.equal(cli(h.env, 'rule', 'demote', 'core.stdin-hang').code, 0, 'a state change writes over a config.json that was null');
+  assert.deepEqual(JSON.parse(readFileSync(cfg, 'utf8')).ruleState, { 'core.stdin-hang': 'shadow' });
+  h.done();
+});
