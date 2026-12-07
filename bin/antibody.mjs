@@ -4,7 +4,7 @@ import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, renameSy
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, readUserConfig } from '../lib/config.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
 import { friction } from '../lib/friction.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
@@ -123,8 +123,10 @@ function saveRuleState(id, state) {
   }
   // Shipped rules and local guards keep their files; their state lives in config.json.
   const file = paths().config;
-  const c = existsSync(file) ? JSON.parse(readText(file)) : {};
-  c.ruleState = { ...(c.ruleState || {}), [id]: state };
+  const raw = existsSync(file) ? JSON.parse(readText(file)) : {};
+  const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  const c = isObject(raw) ? raw : {};
+  c.ruleState = { ...(isObject(c.ruleState) ? c.ruleState : {}), [id]: state };
   writeFileSync(file, JSON.stringify(c, null, 2) + '\n');
   return 'config.json ruleState';
 }
@@ -278,7 +280,8 @@ async function main() {
       const bad = (s) => { problems.push(s); say(`FAIL  ${s}`); };
       Number(process.versions.node.split('.')[0]) >= 18 ? ok(`node ${process.versions.node}`) : bad(`node ${process.versions.node}: antibody needs 18 or later`);
       existsSync(p.home) ? ok(`data folder ${p.home}`) : bad(`no data folder; run: ${CLI} init`);
-      try { if (existsSync(p.config)) JSON.parse(readText(p.config)); ok('config.json parses'); } catch (e) { bad(`config.json: ${e.message}`); }
+      const cfg = readUserConfig(p.config).problems;
+      cfg.length ? cfg.forEach((s) => bad(s)) : ok('config.json parses');
       existsSync(join(PLUGIN_ROOT, 'hooks', 'hooks.json')) ? ok(`plugin at ${PLUGIN_ROOT}`) : bad(`no hooks/hooks.json under ${PLUGIN_ROOT}`);
       const { rules, errors } = await loadRules();
       errors.forEach((e) => bad(e));
@@ -669,8 +672,7 @@ async function main() {
       const now = (await loadRules()).rules;
       if (before) {
         // The snapshot's own config.json says which rules were retired or demoted then, not today's.
-        let then = {};
-        try { then = JSON.parse(readText(join(before, 'config.json'))); } catch {}
+        const then = readUserConfig(join(before, 'config.json')).user;
         const old = (await loadRules({ packs: then.packs || config().packs, rulesDir: join(before, 'rules'), guardsDir: join(before, 'guards'), ruleState: then.ruleState || {} })).rules;
         let changed = 0;
         for (const e of uniq) {
