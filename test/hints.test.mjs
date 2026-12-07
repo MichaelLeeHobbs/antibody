@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -22,6 +23,8 @@ const SUB = { agent_id: 'a1', agent_type: 'Explore' };
 
 const twg = (h, rest = 'jira workitem get MED-1', extra) => pre(h, 'Bash', { command: `twg ${rest}` }, extra);
 const hintsDir = (h) => join(h.env.ANTIBODY_HOME, 'state', 'hints');
+// A hint marker folder as the hook names it: the readable ids and a hash of them.
+const F = (session, agent) => `${session.replace(/^\.+$/, (d) => '_'.repeat(d.length))}${agent ? `-${agent}` : ''}-${createHash('sha1').update(JSON.stringify([session, agent ?? ''])).digest('hex').slice(0, 8)}`;
 // The marker files of one agent, or null when it has no folder.
 const markers = (h, who) => (existsSync(join(hintsDir(h), who)) ? readdirSync(join(hintsDir(h), who)).sort() : null);
 // A marker's name: the rule's id made safe for a file name, then a hash of the id as it is written.
@@ -49,8 +52,8 @@ test('a hint on a shell command name comes with the first such call in a session
     ['hint', 'twg.keys', 'a1', 'Explore', 'c2', MSG],
     ['hint', 'twg.keys', 'a2', undefined, 'c3', MSG],
   ]);
-  assert.deepEqual(readdirSync(hintsDir(h)).sort(), ['test-session', 'test-session-a1', 'test-session-a2'], 'one marker folder per agent');
-  assert.match(markers(h, 'test-session-a1').join(' '), ONE_MARKER, 'one marker per rule');
+  assert.deepEqual(readdirSync(hintsDir(h)).sort(), [F('test-session'), F('test-session', 'a1'), F('test-session', 'a2')].sort(), 'one marker folder per agent');
+  assert.match(markers(h, F('test-session', 'a1')).join(' '), ONE_MARKER, 'one marker per rule');
   h.done();
 });
 
@@ -66,7 +69,7 @@ test('every hint has a marker of its own: ids that differ by case, past 80 chara
   for (const id of ids) assert.match(cli(h.env, 'rule', 'promote', id).out, /shadow -> enforce/);
 
   assert.equal(twg(h).additionalContext, ids.map((id, k) => told(id, `hint ${k}`)).join('\n'), 'all six are delivered with the first call');
-  assert.equal(markers(h, 'test-session').length, 6);
+  assert.equal(markers(h, F('test-session')).length, 6);
   assert.equal(twg(h), null, 'and none again');
   h.done();
 });
@@ -100,7 +103,7 @@ test('a hint with no message in a rule file written by hand spends no marker and
     hintRule({ state: 'enforce' }),
   ]));
   assert.deepEqual(twg(h), { hookEventName: 'PreToolUse', additionalContext: SAID }, 'only the hint that has words is delivered');
-  assert.match(markers(h, 'test-session').join(' '), ONE_MARKER, 'and only it has a marker');
+  assert.match(markers(h, F('test-session')).join(' '), ONE_MARKER, 'and only it has a marker');
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule]), [['hint', 'twg.keys']]);
   assert.deepEqual(said(h).map(([what, , , rules]) => [what, rules]), [['hint', ['twg.keys']]]);
   h.done();
@@ -206,7 +209,7 @@ test('ten hook processes started together for one agent and one hint deliver it 
   assert.equal(JSON.parse(spoke[0].out).hookSpecificOutput.additionalContext, SAID);
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule, e.agent_id]), [['hint', 'twg.keys', 'a1']]);
   assert.deepEqual(said(h), [['hint', SAID.length, 'a1', ['twg.keys']]]);
-  assert.match(markers(h, 'test-session-a1').join(' '), ONE_MARKER);
+  assert.match(markers(h, F('test-session', 'a1')).join(' '), ONE_MARKER);
   h.done();
 });
 
@@ -330,7 +333,7 @@ test('a SessionStart after a compaction or a clear removes the session\'s own ma
     assert.equal(twg(h), null);
     assert.equal(start(source), null, `a ${source} start prints nothing`);
     assert.deepEqual(sessions(), [], `a ${source} start logs no session event`);
-    assert.deepEqual(readdirSync(hintsDir(h)), ['test-session-a1'], 'the subagent\'s context was not the one that changed');
+    assert.deepEqual(readdirSync(hintsDir(h)), [F('test-session', 'a1')], 'the subagent\'s context was not the one that changed');
   }
   assert.equal(twg(h).additionalContext, SAID, 'the hint is delivered again');
   assert.equal(twg(h, undefined, SUB), null);
@@ -351,17 +354,28 @@ test('a compact start whose session id is only dots removes no other session\'s 
   for (const id of ['.', '..', '...']) {
     assert.equal(compact(id), null);
     assert.ok(existsSync(join(state, 'keep.json')), `session id "${id}": the state folder stays`);
-    assert.match((markers(h, 'test-session') || []).join(' '), ONE_MARKER, `session id "${id}": another session's markers stay`);
+    assert.match((markers(h, F('test-session')) || []).join(' '), ONE_MARKER, `session id "${id}": another session's markers stay`);
   }
   // Such a session keeps its markers in a plain folder of its own, and a compaction clears just that.
   const odd = { session_id: '..' };
   assert.equal(twg(h, undefined, odd).additionalContext, SAID);
   assert.equal(twg(h, undefined, odd), null);
-  assert.deepEqual(readdirSync(hintsDir(h)).sort(), ['__', 'test-session']);
+  assert.deepEqual(readdirSync(hintsDir(h)).sort(), [F('..'), F('test-session')].sort());
   assert.equal(compact('..'), null);
-  assert.deepEqual(readdirSync(hintsDir(h)), ['test-session']);
+  assert.deepEqual(readdirSync(hintsDir(h)), [F('test-session')]);
   assert.equal(twg(h, undefined, odd).additionalContext, SAID);
   assert.equal(twg(h), null);
+  h.done();
+});
+
+test('two agents whose ids make the same readable folder name each get the hint', () => {
+  const h = home(hintRule());
+  for (const pair of [[{ session_id: 'S', agent_id: 'a-b' }, { session_id: 'S-a', agent_id: 'b' }], [{ session_id: 'x'.repeat(80) + 'one' }, { session_id: 'x'.repeat(80) + 'two' }], [{ session_id: 'Case' }, { session_id: 'case' }]]) {
+    for (const who of pair) assert.equal(twg(h, undefined, who)?.additionalContext, SAID, JSON.stringify(who));
+  }
+  // A compaction clears the main session's own folder, by the same name.
+  hook(h.env, { hook_event_name: 'SessionStart', session_id: 'S', cwd: '/repo', source: 'compact' });
+  assert.equal(twg(h, undefined, { session_id: 'S-a', agent_id: 'b' }), null, 'the other agent keeps its marker');
   h.done();
 });
 
@@ -370,13 +384,13 @@ test('hint marker folders older than the sweep\'s limit are removed with the old
   assert.equal(twg(h).additionalContext, SAID);
   assert.equal(twg(h, undefined, SUB).additionalContext, SAID);
   const old = new Date(Date.now() - 3 * DAY);
-  utimesSync(join(hintsDir(h), 'test-session-a1'), old, old);
+  utimesSync(join(hintsDir(h), F('test-session', 'a1')), old, old);
   // The sweep runs on one shell call in twenty. This makes the next call that one.
   const dice = join(h.dir, 'dice.cjs');
   writeFileSync(dice, 'Math.random = () => 0;\n');
   const r = spawnSync(process.execPath, ['-r', dice, HOOK], { input: JSON.stringify({ hook_event_name: 'PreToolUse', ...call('Bash', { command: 'ls -la' }) }), env: h.env, encoding: 'utf8' });
   assert.deepEqual([r.status, r.stdout, r.stderr], [0, '', '']);
-  assert.deepEqual(readdirSync(hintsDir(h)), ['test-session'], 'the three-day-old folder is gone, today\'s stays');
+  assert.deepEqual(readdirSync(hintsDir(h)), [F('test-session')], 'the three-day-old folder is gone, today\'s stays');
   assert.equal(twg(h), null);
   h.done();
 });
@@ -449,6 +463,17 @@ const hintOf = (id, state, extra = {}) => ({ id, action: 'hint', state, ...extra
 const groups = (after, first, never, early) =>
   `${after} in an agent after the hint's first match there (a hint could have helped), ${first} on the first matching call itself (only a deny can stop these), ` +
   `${never} where the trigger had not matched in that agent (the trigger is too narrow), ${early} before the hint's first hit (not judged)`;
+
+test('an enforced hint with no usable stateChanged says which way it is wrong', () => {
+  const now = Date.parse('2026-12-07');
+  const rules = [hintOf('none.hint', 'enforce', { issue: 'AB-0001' }), hintOf('word.hint', 'enforce', { issue: 'AB-0001', stateChanged: 'soon' }), hintOf('later.hint', 'enforce', { issue: 'AB-0001', stateChanged: '2027-01-01' })];
+  const lines = format(judge([], { rules, issues: ISSUES, now })).split('\n').filter((l) => l.includes('no rates'));
+  assert.deepEqual(lines, [
+    '  no rates before and after: the rule has no stateChanged date',
+    '  no rates before and after: its stateChanged "soon" is not a date',
+    '  no rates before and after: its stateChanged 2027-01-01 is in the future',
+  ]);
+});
 
 test('judge: agents reached, the three failure groups, and the rates before and after promotion, from a synthetic log', () => {
   const cut = Date.parse('2026-12-03');
