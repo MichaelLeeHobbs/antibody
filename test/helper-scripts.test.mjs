@@ -91,6 +91,72 @@ test('--move-helpers puts everything back when antibody test gets worse, and lea
   h.done();
 });
 
+test('--move-helpers with the data folder outside ~/.claude writes its full path in the spelling each reference used', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const home = h.env.ANTIBODY_HOME;
+  const shared = join(h.env.CLAUDE_CONFIG_DIR, 'bin');
+  mkdirSync(shared, { recursive: true });
+  writeFileSync(join(shared, 'r.sh'), 'echo r\n');
+  writeFileSync(join(home, 'guards', 'r.mjs'), "export default { id: 'local.r', action: 'warn', message: 'm', check(ctx) { return /~\\/\\.claude\\/bin\\/r\\.sh/.test(ctx.command || '') ? 'm' : null; } };\n");
+  const move = cli(h.env, 'doctor', '--move-helpers');
+  assert.equal(move.code, 0, move.out + move.err);
+  const full = home.replace(/\\/g, '/');
+  const want = `${full.split('/').map((s) => s.replace(/\./g, '\\.')).join('\\/')}\\/bin\\/r\\.sh`;
+  assert.ok(readFileSync(join(home, 'guards', 'r.mjs'), 'utf8').includes(`/${want}/`), 'the regex literal keeps its escaped slashes and dots');
+  assert.equal(cli(h.env, 'test').code, 0, 'the guard still loads');
+  assert.doesNotMatch(cli(h.env, 'doctor').out, /WARN {2}helper/);
+  h.done();
+});
+
+test('doctor reads a helper in a subfolder, a regex character class, Git Bash\'s /c/ form and a quoted $HOME, and never a folder', () => {
+  const { h, home, shared } = setup();
+  mkdirSync(join(shared, 'tools'), { recursive: true });
+  writeFileSync(join(shared, 'tools', 'x.mjs'), 'x\n');
+  writeFileSync(join(shared, 'a.mjs'), 'a\n');
+  writeFileSync(join(shared, 'c.mjs'), 'c\n');
+  const claude = h.env.CLAUDE_CONFIG_DIR.replace(/\\/g, '/');
+  const bash = claude.replace(/^([A-Za-z]):/, (_, d) => `/${d.toLowerCase()}`);
+  writeFileSync(join(home, 'learned.md'), [
+    '- Run `node ~/.claude/bin/tools/x.mjs`. (AB-0003)',
+    '- Match `~/\\.claude[\\\\/]bin[\\\\/]a\\.mjs`. (AB-0004)',
+    `- Run \`node "$HOME"/.claude/bin/c.mjs\` or \`${bash}/bin/c.mjs\`. (AB-0005)`,
+    '- Never put anything in `~/.claude/bin/tools/`. (AB-0006)',
+    '',
+  ].join('\n'));
+  const out = cli(h.env, 'doctor').out;
+  assert.match(out, /WARN {2}helpers in ~\/\.claude\/bin, which antibody doesn't own: tools\/x\.mjs, a\.mjs, c\.mjs, q\.mjs, r\.sh /);
+  assert.doesNotMatch(out, /helper missing: learned\.md names ~\/\.claude\/bin\/tools,/, 'a folder is no missing script');
+  const cc = join(h.dir, 'cc.json');
+  writeFileSync(cc, JSON.stringify({ id: 'local.cc', match: { name: 'node' }, action: 'warn', message: `run ${bash}/bin/c.mjs`, cases: { fire: ['node x'], pass: ['ls'] } }));
+  assert.equal(cli(h.env, 'rule', 'add', cc).code, 1, 'rule add reads the /c/ form too');
+
+  assert.equal(cli(h.env, 'doctor', '--move-helpers').code, 0);
+  assert.equal(readFileSync(join(home, 'bin', 'tools', 'x.mjs'), 'utf8'), 'x\n');
+  const learned = readFileSync(join(home, 'learned.md'), 'utf8');
+  assert.match(learned, /`node ~\/\.claude\/antibody\/bin\/tools\/x\.mjs`/);
+  assert.ok(learned.includes('`~/\\.claude[\\\\/]antibody[\\\\/]bin[\\\\/]a\\.mjs`'), 'a character class stays one');
+  assert.ok(learned.includes('`node "$HOME"/.claude/antibody/bin/c.mjs`'));
+  assert.ok(learned.includes(`\`${bash}/antibody/bin/c.mjs\``));
+  assert.ok(learned.includes('`~/.claude/bin/tools/`'), 'a folder named there is left alone');
+  assert.doesNotMatch(cli(h.env, 'doctor').out, /WARN {2}helper/);
+  h.done();
+});
+
+test('--move-helpers puts everything back when a copy fails', () => {
+  const { h, home, shared } = setup();
+  // The data folder's bin is a file, so the copy into it fails after nothing else was written.
+  writeFileSync(join(home, 'bin'), 'not a folder\n');
+  const learned = readFileSync(join(home, 'learned.md'), 'utf8');
+  const r = cli(h.env, 'doctor', '--move-helpers');
+  assert.equal(r.code, 1);
+  assert.match(r.err, /The move failed .* every file is back as it was and nothing was copied/);
+  assert.equal(readFileSync(join(home, 'learned.md'), 'utf8'), learned);
+  assert.ok(existsSync(join(shared, 'q.mjs')));
+  assert.deepEqual(readdirSync(join(home, 'rules')), ['q.json'], 'no backup is left behind');
+  h.done();
+});
+
 test('rule add refuses a rule that names a script in ~/.claude/bin', () => {
   const { h } = setup();
   const add = (id, path) => {

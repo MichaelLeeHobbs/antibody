@@ -60,7 +60,7 @@ antibody asks about field reports only at session start, and only in two ways. O
 
 ## The review's proposals
 
-The review fixes things itself, code included: it patches local guards and its helper scripts (kept in the data folder's `bin/`, never `~/.claude/bin`) with `antibody apply <date> <n>`, which backs the files up, runs `antibody test` and the patch's checks, and undoes the patch if they get worse. Patches live in `reviews/proposals/`. A patch that touches anything else (such as `~/.claude/CLAUDE.md`) needs the person: if you run it, antibody asks them first (in auto mode it warns and leaves the decision to Claude Code's own permission checks, so run it only when the person has said yes). Don't edit guards or helpers by hand from a working session; note what you found and the review will fix it.
+The review fixes things itself, code included: it patches local guards and its helper scripts (kept in the data folder's `bin/`, never `~/.claude/bin`) with `antibody apply <date> <n>`, which backs the files up, runs `antibody test` and the patch's checks, and undoes the patch if they get worse. Patches live in `reviews/proposals/`. A patch to a script outside the data folder is never applied: `apply` prints it as a repo fix for the script's owner. A patch to an instruction file outside it (such as `~/.claude/CLAUDE.md`) needs the person: if you run it, antibody asks them first (in auto mode it warns and leaves the decision to Claude Code's own permission checks, so run it only when the person has said yes). Don't edit guards or helpers by hand from a working session; note what you found and the review will fix it.
 
 ## Updates
 

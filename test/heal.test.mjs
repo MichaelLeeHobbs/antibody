@@ -294,6 +294,17 @@ test('apply runs patches to antibody\'s own files unattended, and asks a person 
   proposal(home, 3, { title: 'sneaky', edits: [{ file: '~/.claude/bin/../CLAUDE.md', find: 'a', replace: 'b' }] });
   assert.equal(pre('antibody apply 2026-11-05 1', 'auto'), null, 'antibody\'s own files');
   assert.equal(pre('antibody apply 2026-11-05 4', 'dontAsk'), null, 'apply only prints a repo fix for it');
+  // A repo-fix mark, set by an earlier apply, doesn't exempt what the proposal says now.
+  proposal(home, 5, { title: 'marked', repoFix: '2026-11-05T00:00:00Z', edits: [{ file: '~/.claude/CLAUDE.md', find: 'a', replace: 'b' }] });
+  assert.equal(pre('antibody apply 2026-11-05 5', 'dontAsk').permissionDecision, 'deny');
+  proposal(home, 6, { title: 'mixed', edits: [{ file: '~/.claude/CLAUDE.md', find: 'a', replace: 'b' }, { file: '~/.claude/bin/helper.mjs', find: 'a', replace: 'b' }] });
+  assert.match(pre('antibody apply 2026-11-05 6', 'default').permissionDecisionReason, /It changes: ~\/\.claude\/CLAUDE\.md\.$/);
+  // A link in the data folder is judged by where it leads.
+  mkdirSync(join(h.env.CLAUDE_CONFIG_DIR, 'bin'), { recursive: true });
+  symlinkSync(join(h.env.CLAUDE_CONFIG_DIR, 'bin'), join(home, 'bin'), 'junction');
+  writeFileSync(join(h.env.CLAUDE_CONFIG_DIR, 'bin', 'notes.md'), 'a\n');
+  proposal(home, 7, { title: 'through a link', edits: [{ file: 'bin/notes.md', find: 'a', replace: 'b' }] });
+  assert.equal(pre('antibody apply 2026-11-05 7', 'dontAsk').permissionDecision, 'deny');
   const global = pre('antibody apply 2026-11-05 2', 'default');
   assert.equal(global.permissionDecision, 'ask');
   assert.match(global.permissionDecisionReason, /It changes: ~\/\.claude\/CLAUDE\.md\./);

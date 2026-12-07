@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // antibody's command line. Run with no arguments for the list of commands.
-import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -200,29 +200,49 @@ function testRun() {
   return { failing: m ? Number(m[2]) : Infinity, summary: m ? m[0] : `test didn't finish: ${(r.stderr || '').trim().split('\n')[0]}`, out: r.stdout };
 }
 
-// Writes each file ({ full, name, existed, after, crlf }) whole, backing up the one it replaces, and
-// copies each { src, dest, name }. Returns undo, which puts every file back and removes the new ones.
+// Copies each { src, dest } and writes each file ({ full, name, existed, after, crlf }) whole, backing
+// up the one it replaces. Returns undo, which puts every file back and removes what it added (new
+// files, backups, folders it made). A throw part way undoes what was done, then rethrows.
 function writeAll(files, copies = []) {
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const done = [];
-  for (const f of files) {
-    if (f.existed) {
-      f.backup = `${f.full}.antibody-backup-${stamp}`;
-      cpSync(f.full, f.backup);
-      say(`Backed up ${f.name} to ${f.backup}`);
-    } else ensureDir(dirname(f.full));
-    const tmp = `${f.full}.antibody-tmp`;
-    writeFileSync(tmp, f.crlf ? f.after.replace(/\n/g, '\r\n') : f.after);
-    renameSync(tmp, f.full);
-    done.push(f);
+  const dirs = [];
+  const mkdir = (d) => {
+    const made = [];
+    for (let x = d; !existsSync(x); x = dirname(x)) made.unshift(x);
+    ensureDir(d);
+    dirs.push(...made);
+  };
+  const undo = () => {
+    for (const f of done.reverse()) {
+      if (f.backup) { cpSync(f.backup, f.full); rmSync(f.backup, { force: true }); } else rmSync(f.full, { force: true });
+    }
+    for (const d of dirs.reverse()) try { rmdirSync(d); } catch {}
+  };
+  try {
+    for (const c of copies) {
+      mkdir(dirname(c.dest));
+      cpSync(c.src, c.dest);
+      done.push({ full: c.dest });
+      say(`Copied ${c.src} to ${c.dest}`);
+    }
+    for (const f of files) {
+      if (f.existed) {
+        const backup = `${f.full}.antibody-backup-${stamp}`;
+        cpSync(f.full, backup);
+        f.backup = backup;
+        say(`Backed up ${f.name} to ${f.backup}`);
+      } else mkdir(dirname(f.full));
+      done.push(f);
+      const tmp = `${f.full}.antibody-tmp`;
+      writeFileSync(tmp, f.crlf ? f.after.replace(/\n/g, '\r\n') : f.after);
+      renameSync(tmp, f.full);
+    }
+  } catch (e) {
+    undo();
+    throw e;
   }
-  for (const c of copies) {
-    ensureDir(dirname(c.dest));
-    cpSync(c.src, c.dest);
-    say(`Copied ${c.src} to ${c.dest}`);
-    done.push({ full: c.dest });
-  }
-  return () => { for (const f of done) f.backup ? cpSync(f.backup, f.full) : rmSync(f.full, { force: true }); };
+  return undo;
 }
 
 // The permission entries antibody needs in ~/.claude/settings.json. No entry names the plugin's
@@ -356,7 +376,8 @@ async function main() {
           process.exit(conflicts.length ? 1 : 0);
         }
         const before = testRun();
-        const undo = writeAll(files, copies);
+        let undo;
+        try { undo = writeAll(files, copies); } catch (e) { fail(`The move failed (${e.message}), so every file is back as it was and nothing was copied.`); }
         const after = testRun();
         if (after.failing > before.failing) {
           undo();
@@ -390,7 +411,8 @@ async function main() {
       const shared = refs.filter((r) => r.shared && r.exists);
       const list = (xs) => [...new Set(xs)].join(', ');
       if (shared.length) say(`WARN  helpers in ~/.claude/bin, which antibody doesn't own: ${forBug ? `${new Set(shared.map((r) => r.name)).size} script(s)` : `${list(shared.map((r) => r.name))} (named in ${list(shared.map((r) => r.file))})`}; copy them into ${forBug ? "the data folder's bin/" : ownBinShown()} and repoint every name: ${CLI} doctor --move-helpers`);
-      for (const r of refs.filter((x) => !x.exists)) say(`WARN  helper missing: ${forBug ? 'a file in the data folder' : r.file} names ${forBug ? 'a script' : `${r.shared ? '~/.claude/bin' : ownBinShown()}/${r.name}`}, which doesn't exist; restore the script in ${forBug ? "the data folder's bin/" : ownBinShown()} or fix that file`);
+      const own = forBug ? "the data folder's bin/" : ownBinShown();
+      for (const r of refs.filter((x) => !x.exists)) say(`WARN  helper missing: ${forBug ? 'a file in the data folder' : r.file} names ${forBug ? 'a script' : `${r.shared ? '~/.claude/bin' : ownBinShown()}/${r.name}`}, which doesn't exist; ${r.shared ? `put the script in ${own} and change that file to name it there, or drop the name` : `restore the script in ${own} or fix that file`}`);
       if (refs.length && refs.every((r) => !r.shared && r.exists)) ok(`${new Set(refs.map((r) => r.name)).size} helper script(s) named, all in ${forBug ? "the data folder's bin/" : ownBinShown()}`);
       const untested = rules.filter((r) => !(r.cases?.fire || []).length);
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
@@ -802,7 +824,8 @@ async function main() {
         return;
       }
       const before = testRun();
-      const undo = writeAll(files);
+      let undo;
+      try { undo = writeAll(files); } catch (e) { fail(`Writing the patch failed (${e.message}), so the files are back as they were. Nothing changed.`); }
       const after = testRun();
       if (after.failing > before.failing) {
         undo();
