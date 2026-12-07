@@ -4,7 +4,7 @@ import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, renameSy
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, readUserConfig } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, readUserConfig } from '../lib/config.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
 import { friction } from '../lib/friction.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
@@ -123,8 +123,8 @@ function saveRuleState(id, state) {
   }
   // Shipped rules and local guards keep their files; their state lives in config.json.
   const file = paths().config;
-  const raw = existsSync(file) ? JSON.parse(readText(file)) : {};
-  const isObject = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+  let raw = {};
+  try { if (existsSync(file)) raw = JSON.parse(readText(file)); } catch (e) { fail(`config.json isn't valid JSON (${e.message}); fix it before changing a rule's state.`); }
   const c = isObject(raw) ? raw : {};
   c.ruleState = { ...(isObject(c.ruleState) ? c.ruleState : {}), [id]: state };
   writeFileSync(file, JSON.stringify(c, null, 2) + '\n');
