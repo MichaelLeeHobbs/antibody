@@ -111,6 +111,7 @@ Claude Code notices an update only when the version changes, so every release bu
   - **A hint's marker folder carries a hash of the session and agent ids,** so two agents whose ids make the same readable name (`S` with agent `a-b` and `S-a` with agent `b`, ids alike in their first 80 characters, ids that differ only by case on Windows) each get the hint. Markers written before this release aren't read, so each hint in effect comes once more in a session already running.
   - **The report says why an enforced hint has no rates:** its `stateChanged` is missing, is not a date, or is in the future. It said "no stateChanged date" for all three.
   - The two copies of "run a program under a time limit" are one helper.
+- **A quiet day's review still promotes** ([#47](https://github.com/MichaelLeeHobbs/antibody/issues/47)). The review stopped at once when nothing new had happened since the last one, so a rule or hint that became ready to promote on such a day, or an enforced hint whose rates rose, waited for the next day with a failure. Now a quiet day takes its snapshot and runs the promote-and-demote step, and any step that one hands work to, then writes a short review.
 
 By hand: run `antibody test`. If it now fails a rule of yours, fix the file it names.
 
