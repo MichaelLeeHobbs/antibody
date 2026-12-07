@@ -4,6 +4,7 @@ Claude Code notices an update only when the version changes, so every release bu
 
 ## Unreleased
 
+- **The Stop check no longer forces a turn for a failure that was already asked about** ([#62](https://github.com/MichaelLeeHobbs/antibody/issues/62)). A Stop block forces one more turn. It listed every unnoted failure, including those a later call recovered from, whose recovery prompt had already asked for the note. Now only a failure nobody has asked about (no recovery, no note, no known issue) blocks. `antibody friction` prints how many Stop blocks got a fix note for a call they listed, so whether a block earns its turn can be measured.
 - **Stopping a task you started in the background no longer asks whether it hung** ([#61](https://github.com/MichaelLeeHobbs/antibody/issues/61)). Up to 2026-12-06, such a stop was answered `intended` 78 times in 81, however long the task had run. The stops that held the real hangs were of tasks with no record: the hook recorded a background task only when the call asked for the background, so a call Claude Code moved there (it ran past its timeout) logged no command when stopped. Now:
   - **A stop of a task started with `run_in_background`** is logged as a stall with `auto: "intended"`, with its command and run time, and says nothing. A note can still reclassify it.
   - **A call Claude Code moved to the background is recorded too,** from the task id in its structured result, and its stop asks as before, now with the command and how long it ran. So does a stop of a task with no record.

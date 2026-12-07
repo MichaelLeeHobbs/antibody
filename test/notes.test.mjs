@@ -144,6 +144,17 @@ test('Stop blocks once for unnoted failures and never loops', () => {
   assert.equal(stop(h.env, { stop_hook_active: true }), null);
   assert.match(stop(h.env).reason, new RegExp(e));
 
+  // A failure a later call recovered from was asked about by the recovery prompt, so Stop doesn't block for it.
+  const g = idIn(fail(h.env, 'cargo tset').additionalContext);
+  assert.match(hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'cargo test' }), tool_response: 'ok' }).additionalContext, new RegExp(`that worked after event ${g}`));
+  const lone = idIn(fail(h.env, 'make deploy').additionalContext);
+  const both = stop(h.env);
+  assert.match(both.reason, new RegExp(lone));
+  assert.doesNotMatch(both.reason, new RegExp(g), 'the recovered failure is not listed');
+  const g2 = idIn(fail(h.env, 'cargo tset').additionalContext);
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'cargo test' }), tool_response: 'ok' });
+  assert.equal(stop(h.env), null, `only a recovered failure (${g2}): no block`);
+
   // A note through the recovery counts.
   const f = idIn(fail(h.env, 'npm run bild').additionalContext);
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npm run build' }), tool_response: 'ok' });

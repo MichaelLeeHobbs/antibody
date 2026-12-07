@@ -573,7 +573,10 @@ function stop(input) {
   const shown = new Set(s.shown || []);
   let issues;
   const known = (e) => findMatches(e, (issues ??= listIssues({ archived: true }))).length > 0;
-  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && !e.auto && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
+  // A failure a later call recovered from was asked about then, by the recovery prompt; one forced turn
+  // more for it is the cost item 8 of #30 cut. Only a failure nobody has asked about blocks.
+  const recovered = new Set(evs.filter((e) => e.kind === 'recovery').map((e) => e.after));
+  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && !e.auto && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !recovered.has(e.id) && !known(e));
   writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
   if (!open.length) return;
   const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 80)}\``);
