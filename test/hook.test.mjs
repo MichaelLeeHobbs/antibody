@@ -289,6 +289,9 @@ test('a refusal names what was refused in the tool\'s own terms: the command on 
 
   assert.match(pre(h, 'Grep', { pattern: 'x', path: '/' }).permissionDecisionReason, /^antibody \[grep\.root\] Not the whole disk\. Take the alternative it names; don't reshape the call to get past the check\./);
   assert.match(pre(h, 'Bash', { command: 'twg push --force' }).permissionDecisionReason, /^antibody \[twg\.force\] Never force a push\. Take the alternative it names; don't reshape the command to get past the check\./);
+  // A file write is a call too: it has no command.
+  addRule(h, { id: 'edit.env', tools: ['Edit'], match: { input: { file_path: '\\.env$' } }, message: 'Not the env file.', cases: { fire: [{ input: { file_path: 'app/.env' } }], pass: [{ input: { file_path: 'app/main.js' } }] } });
+  assert.match(pre(h, 'Edit', { file_path: 'app/.env', old_string: 'a', new_string: 'b' }).permissionDecisionReason, /^antibody \[edit\.env\] Not the env file\. Take the alternative it names; don't reshape the call to get past the check\./);
   // An ask no person can answer is refused, and says what to hand the person instead.
   const mcp = pre(h, 'mcp__abc__start_session', {}, { permission_mode: 'dontAsk' });
   assert.equal(mcp.permissionDecision, 'deny');

@@ -221,9 +221,8 @@ async function pre(input) {
     const hints = real && hso.permissionDecision !== 'deny' ? res.hits.filter((h) => isHint(h) && worded(h) && firstUse(input, h.rule, h.shadow)) : [];
     for (const h of hints) logHit(h, h.shadow ? 'shadow' : 'hint');
     const given = hints.filter((h) => !h.shadow);
-    // Said and logged apart from a warn or rewrite on the same call. Each hint is one line that says
-    // what it is and which rule sent it: with no lead-in it reads as part of the tool's own result,
-    // and a session can't tell the rule to dispute.
+    // Said and logged apart from a warn or rewrite on the same call. Each hint starts by saying what
+    // it is and which rule sent it: with no lead-in it reads as part of the tool's own result.
     const hint = tell(input, 'hint', given.map((h) => `antibody hint [${h.rule.id}]: ${h.message}`).join('\n'), { rules: given.map((h) => h.rule.id) });
     if (hint) hso.additionalContext = [hso.additionalContext, hint].filter(Boolean).join('\n');
   } catch {}
