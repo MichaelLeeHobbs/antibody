@@ -36,6 +36,17 @@ test('a runner that ran and reported findings is a test run; one that never star
   assert.equal(autoClass('Bash', 'pnpm test', 'Exit code 1\nSegmentation fault'), null);
   assert.equal(autoClass('Bash', 'pnpm build', TSC), null, 'build is not a test, lint or typecheck script');
   assert.equal(autoClass('Read', undefined, VITEST), null);
+  // tsc pointed at the wrong thing checked nothing.
+  assert.equal(autoClass('Bash', 'npx tsc -p wrong/tsconfig.json', "Exit code 1\nerror TS5058: The specified path does not exist: 'wrong/tsconfig.json'."), null);
+  assert.equal(autoClass('Bash', 'npx tsc --badflag', "Exit code 1\nerror TS5023: Unknown compiler option '--badflag'."), null);
+  assert.equal(autoClass('Bash', 'npx tsc src/missing.ts', "Exit code 2\nerror TS6053: File 'src/missing.ts' not found."), null);
+  assert.equal(autoClass('Bash', 'npx tsc -p .', 'Exit code 2\nerror TS18003: No inputs were found in config file.'), null);
+  assert.equal(autoClass('Bash', 'npx tsc --noEmit', "Exit code 2\nsrc/a.ts(1,7): error TS6133: 'x' is declared but its value is never read."), 'test', 'an unused-variable error is a finding');
+  // The runner passed and a later command failed: not a lint run.
+  const warned = '/repo/a.ts\n  3:1  warning  Unexpected console statement  no-console\n\n✖ 1 problem (0 errors, 1 warning)';
+  assert.equal(autoClass('Bash', 'pnpm lint && git push', `Exit code 1\n${warned}\n ! [rejected] main -> main (fetch first)\nerror: failed to push some refs`), null);
+  assert.equal(autoClass('Bash', 'pnpm test && pnpm build', `Exit code 1\n${VITEST.replace('Exit code 1\n', '')}`), null, 'the build never ran, but the test run is not the last command');
+  assert.equal(autoClass('Bash', 'pnpm lint; pnpm test', VITEST), 'test');
 });
 
 test('a probe of a path that is not there, as the last command, is intended', () => {
@@ -49,6 +60,11 @@ test('a probe of a path that is not there, as the last command, is intended', ()
   assert.equal(autoClass('Bash', 'node x.mjs; ls out', "Exit code 2\nError: boom\nls: cannot access 'out': No such file or directory"), null);
   assert.equal(autoClass('Bash', 'ls /root', "Exit code 2\nls: cannot open directory '/root': Permission denied"), null);
   assert.equal(autoClass('Bash', 'ls missing', "Exit code 141\nls: cannot access 'missing': No such file or directory"), null);
+  // An earlier command failed on a path and the probe never ran: Claude's guess, asked about.
+  assert.equal(autoClass('Bash', 'cd wrong/dir && ls', 'Exit code 1\n/usr/bin/bash: line 1: cd: wrong/dir: No such file or directory'), null);
+  assert.equal(autoClass('Bash', 'cp src/a.ts dist/ && ls dist', "Exit code 1\ncp: cannot create regular file 'dist/': No such file or directory"), null);
+  assert.equal(autoClass('Bash', 'grep foo missing.ts && ls', 'Exit code 2\ngrep: missing.ts: No such file or directory'), null);
+  assert.equal(autoClass('Bash', 'python scripts/gen.py && ls out', "Exit code 2\npython: can't open file 'scripts/gen.py': [Errno 2] No such file or directory"), null);
 });
 
 const stop = (env) => {
@@ -70,15 +86,26 @@ test('a classed failure is logged with its class and asked about nowhere; a runn
   assert.ok(evs.some((e) => e.kind === 'recovery'), 'the recovery is still logged');
   assert.equal(stop(h.env), null, 'nothing to list at Stop');
 
+  // A test that "timed out" inside the run is the runner's finding, not a call that timed out.
+  assert.equal(fail(h.env, 'pnpm test', `Exit code 1\nError: Test timed out in 5000ms.\n${VITEST.replace('Exit code 1\n', '')}`), null);
+  assert.deepEqual([events(h.env).at(-1).kind, events(h.env).at(-1).auto], ['failure', 'test']);
+
   const asked = fail(h.env, 'pnpm tset', NO_SCRIPT);
   assert.match(asked.additionalContext, /antibody logged this as event e\w+\. Once you find what works/);
   assert.match(stop(h.env).reason, /a failed call in this session has no note yet/);
   assert.equal(events(h.env).at(-1).auto, undefined);
 
   // The report leaves the classed failures out of what needs covering, as it does test and intended notes.
+  // A note with no id lands on the failure the session was told about, never on a classed one after it.
+  fail(h.env, 'pnpm test', VITEST);
+  assert.equal(cli(h.env, 'note', 'use pnpm test', { cwd: h.dir }).code, 0);
+  const note = events(h.env).at(-1);
+  assert.equal(note.kind, 'note');
+  assert.equal(note.after, events(h.env).find((e) => e.command === 'pnpm tset').id);
+
   const rep = cli(h.env, 'report', '--days', '7');
-  assert.match(rep.out, /3 more were classed by the hook/);
-  assert.doesNotMatch(rep.out.split('## Not covered')[1].split('\n## ')[0], /pnpm test|pnpm lint|ls src/);
+  assert.match(rep.out, /5 more were classed by the hook/);
+  assert.doesNotMatch(rep.out.split('## Not covered')[1].split('\n## ')[0], /"pnpm test"|"pnpm lint"|"ls src/);
   h.done();
 });
 

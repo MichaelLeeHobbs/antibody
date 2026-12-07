@@ -255,10 +255,12 @@ function failure(input) {
   // The person pressed stop: a long-running shell call that gets stopped is usually a stall. It still
   // goes through recall, so an issue with when.kind "interrupt" hands back its fix.
   const interrupt = Boolean(input.is_interrupt);
-  const kind = interrupt ? 'interrupt' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
   // A runner that reported findings, or a probe of a path that isn't there: logged in full (issues
-  // and the review still see it), asked about nowhere. A note can still reclassify it.
-  const auto = kind === 'failure' ? autoClass(tool, command, text) || undefined : undefined;
+  // and the review still see it), asked about nowhere. A note can still reclassify it. A runner whose
+  // findings say a test "timed out" ran to its summary, so it is no call that timed out.
+  const cls = interrupt ? null : autoClass(tool, command, text);
+  const kind = interrupt ? 'interrupt' : cls === 'test' ? 'failure' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
+  const auto = kind === 'failure' ? cls || undefined : undefined;
   const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text), auto });
   if (kind === 'noise') return;
   const hits = findMatches(ev);

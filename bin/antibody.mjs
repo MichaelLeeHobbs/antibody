@@ -415,7 +415,8 @@ async function main() {
         // so the search spans the report's 7 days, not the day a note with no id is given.
         const recent = rule
           ? readEvents({ since: days(7), kinds: RULE_HITS }).filter((e) => e.rule === rule)
-          : readEvents({ since: days(1), kinds: ['failure', 'timeout', 'stall', 'interrupt', 'block', 'slow'] });
+          // A failure the hook classed itself was never shown with an id, so a note with none isn't about it.
+          : readEvents({ since: days(1), kinds: ['failure', 'timeout', 'stall', 'interrupt', 'block', 'slow'] }).filter((e) => !e.auto);
         if (rule && !recent.length) fail(`${rule} has no event in the last 7 days, so a note can't be tied to it. Check the id in the brackets.`);
         const cwd = process.cwd().replace(/\\/g, '/').toLowerCase();
         const here = recent.filter((e) => String(e.cwd || '').replace(/\\/g, '/').toLowerCase() === cwd);
