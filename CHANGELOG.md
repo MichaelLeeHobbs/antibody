@@ -2,7 +2,7 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
-## Unreleased
+## 0.11.0 (2026-12-07)
 
 - **A later call counts as the recovery of a failed one only when it runs the same command** ([#97](https://github.com/MichaelLeeHobbs/antibody/issues/97)). A shell call that worked was taken as the fix of the last failure when its first word matched, so `git log` after a failed `git push` asked for a fix note, showed in the report as what worked, and (since #62) took the failure off the Stop check. Now the two calls must run the same job:
   - **The job is the command and up to four plain words after it,** from the command a call's status came from, past a trailing guard such as `|| exit 1` or PowerShell's `if ($?)`. A path counts by its last part. Flags, quoted patterns, numbers and assignments are skipped, not stopped at.
