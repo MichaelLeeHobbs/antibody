@@ -41,6 +41,12 @@ Write the fix, not the story. If the note text has backticks or quotes, keep the
 - `antibody issues` lists every issue with its computed status (open, watching, fixed, recurring).
 - `antibody rules` lists every rule, its state (enforce, shadow, retired) and its recent hits.
 
+## `learned.md` and hints
+
+`learned.md` is antibody's short list of learned rules, loaded with `CLAUDE.md`. The review keeps it for what has no trigger: a habit, a convention, a fact about this host. What it learned about one tool, command or input field is a hint instead, so a line you saw there before may now come with your first use of that tool.
+
+The review moves a line on evidence: the line stays while its hint is in shadow, leaves in the run that promotes the hint, and comes back, with the hint demoted, if the issue's failures rise in the 7 days after (by at least 3, and by more than half per 100 sessions). A line that left this way is not added back because its issue recurs; the review writes a stronger rule. Don't edit `learned.md` or put a line back yourself. Note what you found and the review will act on it.
+
 ## When antibody itself is wrong
 
 If the person asks to report a problem with antibody (not with their own work), follow `/antibody:bug`: draft with `antibody bug --out <file>`, show them all of it, and file with `antibody bug --submit` only after they confirm. Never file one on your own initiative.

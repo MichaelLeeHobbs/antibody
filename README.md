@@ -22,7 +22,7 @@ antibody is a Claude Code plugin that gives Claude an immune system for its own 
 | **Recall** 🧠 | When a call fails and the failure matches a known issue, antibody hands the fix straight back to the model in the same turn. That works in subagents too. |
 | **Prevent** 🛡️ | Before a shell command runs, rules can **rewrite** it (a certain, mechanical fix), **deny** it (naming the right form), **ask** the person (in auto mode antibody steps aside and leaves the call to Claude Code's own permission checks; in modes that never check, the ask is refused), or **warn**. Rules can also deny, ask or warn on a file write, a Grep, a Glob, an Agent call or an MCP tool call, by its input (see "Your own rules"). |
 | **Hint** 💡 | A rule can also be a **hint**: its message reaches a session or a subagent once, with the first call that matches its trigger (a tool, or a shell command's name), and never again there. The text arrives with that call's result, so a hint informs the calls after it and does not stop the first one. What antibody learned about a tool reaches the agent that uses it, and is loaded nowhere else. |
-| **Learn** 📚 | A review command turns recent events, the "what worked next" pairs and session notes into issues and new rules. |
+| **Learn** 📚 | A review command turns recent events, the "what worked next" pairs and session notes into issues and new rules. What it learns about one tool or command becomes a hint; only knowledge with no trigger goes in `learned.md`, the short list every session loads. A `learned.md` line that has a trigger is moved to a hint: the line leaves when its hint is promoted, and comes back if the issue's failures rise (see "The review"). |
 | **Tolerate** 🧘 | New rules start in **shadow** mode: they log what they would have done, and act only once real traffic shows they're right. Rules that misfire get demoted, because an immune system that attacks the host is called an autoimmune disease. |
 
 ## Install
@@ -252,9 +252,19 @@ If antibody gets something wrong (a rule that misfires, a hook error, a confusin
 - issues;
 - data rules, always starting in shadow, with cases, replay-checked;
 - rule states;
-- `learned.md`, where learned rules go (never `~/.claude/CLAUDE.md`), kept under 3 KB;
+- hints, for what it learned about one tool, command or input field;
+- `learned.md`, for what it learned that has no such trigger (never `~/.claude/CLAUDE.md`), kept under 3 KB;
 - porting a local guard into data rules, when every check ports and replay shows no change it didn't ask for;
 - code patches to antibody's own files: guard logic no data rule can express, and helper scripts in `~/.claude/bin` that agents call.
+
+`learned.md` loads into every session, and into each subagent whose type loads `CLAUDE.md`, whether or not they touch what a line is about. So the review keeps it for knowledge with no trigger (a habit, a convention, a fact about the host) and turns every line that has one into a hint (see "Hints"): the line is the hint's message, the tool, command or input field it is about is the hint's `tools` and `match`, and the hint names the line's issue. What happens to the line:
+
+- it stays in `learned.md` while its hint is in shadow, where a hint delivers nothing;
+- it leaves in the same run that promotes the hint, and that run's review file lists it under "Hints". The promotion is recorded as the issue's fix, so the issue is watched from that day and failures from the shadow period don't count against the hint. No hint is promoted until session starts have been logged for 10 days (`antibody friction --days 10` no longer says they are "logged only since" some time): before that the report could not compare the rates, and the line could never come back;
+- it comes back, and the hint is demoted, if `antibody report` marks the issue's failures `ROSE` in the 7 days after the promotion: up by at least 3, and by more than half per 100 sessions. A hint demoted this way is never promoted again, and the issue's next step is a warn rule. A hint that never had a line, because it was written from a note, is only demoted;
+- once its hint has taken over, it is not added back because the issue recurs. A recurring issue is strengthened one level at a time: a note, then a hint (or a `learned.md` line when there is no trigger), then a warn rule, then a deny or rewrite. An issue whose hint is in shadow and has never been promoted waits for the hint to be tried.
+
+A shadow hint's hits are normal use, not mistakes, so the review promotes it when the hits are the calls the line is about. When the report shows most of an issue's failures on the first matching call itself, no hint can help and the review writes a deny or rewrite rule instead. A line about Read, or another tool the pre-call hook doesn't run for, has no trigger a rule can see and stays in `learned.md`. Every `learned.md` line is one `-` item that ends with its issue's id, as in `(AB-0012)`, which is how `antibody friction` counts the failures a line was meant to stop.
 
 A code patch is a file, `reviews/proposals/<date>-<n>.json`, that the review applies with `antibody apply <date> <n>`. It backs up each file it changes, applies the patch, runs `antibody test` and the patch's own checks (a helper patch must carry one that runs the script and checks its output), and puts the files back if either gets worse. A patch only replaces text it finds exactly once, so a file that changed since the review is refused, not patched in the wrong place. `--dry-run` only shows the diff, and `antibody apply` with no arguments lists the patches and which are applied.
 
