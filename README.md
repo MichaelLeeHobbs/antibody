@@ -38,7 +38,7 @@ You need Claude Code and Node 18 or later (CI runs the suite on Linux, macOS and
 
    `claude plugin list` should now show `antibody@antibody` as enabled. If adding the marketplace fails while cloning (git trying SSH without your keys), use `claude plugin marketplace add https://github.com/MichaelLeeHobbs/antibody.git`. In the terminal Claude UI, `/plugin install antibody@antibody` works too.
 
-2. **Start a new Claude session and run `/antibody:setup`.** The CLI and the desktop app's Code tab both work; they share `~/.claude`. Setup creates the data folder, checks the install, and gives you one command.
+2. **Start a new Claude session and run `/antibody:setup`.** The CLI and the desktop app's Code tab both work; they share `~/.claude`. Setup creates the data folder, checks the install, gives you one command, and asks once whether antibody may ask you weekly to send a field report (see [Field reports](#field-reports)).
 
 3. **Run that command in your own terminal.** It looks like `node "<plugin folder>/bin/antibody.mjs" permissions --apply`. It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds antibody's permission entries and the line that loads its learned rules. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
 
@@ -90,6 +90,7 @@ The new version loads in your next session. `DISABLE_AUTOUPDATER=1` or `DISABLE_
 2. **`antibody permissions`** lists what's missing: the permission entries for `~/.claude/settings.json` and the `@~/.claude/antibody/learned.md` line for `~/.claude/CLAUDE.md`. Add them by hand (merge the entries into your existing `allow` and `deny` lists), or run it again with `--apply`, in your own terminal, to back the files up and add them.
 3. **`antibody doctor`** checks the install.
 4. **Schedule the review daily** (see step 3 above). `antibody schedule` prints the command for your OS; it runs the `claude` CLI in Auto mode, which needs its own login. A daily run means a mistake Claude made today has a fix or a rule by tomorrow.
+5. **`antibody share --question`** asks once whether antibody may ask you weekly to send a field report; answer with `antibody share --on` or `--off`, or not at all (see [Field reports](#field-reports)). If you skip it, your first session start asks instead.
 
 ## Packs
 
@@ -243,6 +244,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, and `--seen` to confirm them;
 - `bug`: draft a bug report about antibody, and file it with `gh` (see below);
 - `share [--days N] [--out <file>]` and `share --submit <file> --as <login>`: draft a field report and send it (see "Field reports").
+- `share --on`, `share --off` and `share --question`: turn the weekly ask to send a field report on or off, and the one question whether to (see "When you are asked").
 
 ## Reporting a problem with antibody
 
@@ -251,6 +253,15 @@ If antibody gets something wrong (a rule that misfires, a hook error, a confusin
 ## Field reports
 
 A field report tells antibody's maintainer how antibody works on your install, so the rules and fixes that help one person can be found for everyone. Run `/antibody:share`, or ask Claude to send one; a session never starts one on its own. Claude drafts it with `antibody share`, shows you all of it with the title it will be sent under, changes it as you ask and shows it again after every change, and sends it only when you confirm.
+
+### When you are asked
+
+antibody asks you once whether it may ask you each week: at the end of `/antibody:setup` on a new install, or, on an install that wasn't asked there (one set up before this question existed, or by hand), in one session start. Saying nothing is no, and you are not asked again, by that update or any later one. Nobody who hasn't said yes is asked anything else.
+
+- **Turn it on:** `antibody share --on` (or tell Claude yes). Only you can: antibody asks you to approve it, and refuses it in auto mode and in the modes that never prompt, giving you the command to run in your own terminal. The first weekly ask comes 7 days later, not in the next session.
+- **Turn it off:** `antibody share --off` (or tell Claude to stop asking). It needs no approval in any mode.
+
+The setting is `"share": true` or `false` in `config.json`; without it you haven't answered, which counts as no. Once it is on, a new session (not a resume, a compaction or a clear, and not one started in the data folder, where the scheduled review runs) shows the ask when 7 days have passed since the last ask or the last report you sent, and the last 7 days hold something to report: a logged session and a failure, a rule hit other than a hint, or a crash of antibody's own. It names `/antibody:share` and leaves starting it to you. It shows in the first session of a day on up to three days, so a session nobody watches uses up a day and not the week, then not again until 7 days after the last of them. Ignoring it means not this week. Its characters show in `antibody friction` as `share-ask`. A data folder synced between machines carries `share` to each one while what antibody remembers about asking stays on each machine, so each machine can ask, and each report's title and numbers carry its own dates.
 
 What a report holds, for the last 7 days (`--days` changes that):
 
