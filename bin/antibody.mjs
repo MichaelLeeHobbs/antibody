@@ -156,6 +156,10 @@ function saveRuleState(id, state) {
   return 'config.json ruleState';
 }
 
+// Up to 2026-12-06 the unbounded-wait deny refused 42 times in 13 days and the `cat > /dev/null`
+// prefix 58 times in 40: both came from a form something kept teaching.
+const REFUSED_OFTEN = { refusals: 10, sessions: 2 };
+
 // replay: the logged calls the rules can judge again. A shell call needs its command. Any other
 // tool's call needs what the log kept of it: its input (a failure), its file, or being a rule hit,
 // which logs the fields its rule names and may name none.
@@ -1123,6 +1127,24 @@ function report(n, { rules, errors }) {
     }
     for (const d of disputed.slice(0, 3)) p(`  disputed: ${d.text}`);
     if (r.state === 'shadow') for (const e of ev.slice(-3)) p(`  hit: ${callText(e)}`);
+  }
+
+  // A refusal costs a turn every time, and a rule that refuses the same shape all week isn't teaching:
+  // something keeps showing sessions the bad form (#65). The bar is for the review's 7-day window
+  // (more than one a day), from more than one session, so a single runaway agent doesn't count. A
+  // refusal answered as test or intended is left out, and a rule that no longer exists isn't listed.
+  const refused = rules.map((r) => {
+    const ev = events.filter((e) => e.kind === 'block' && e.rule === r.id && !dismissed(e));
+    return { r, ev, sess: new Set(ev.map((e) => e.session_id).filter(Boolean)).size };
+  }).filter((x) => x.ev.length >= REFUSED_OFTEN.refusals && x.sess >= REFUSED_OFTEN.sessions).sort((a, b) => b.ev.length - a.ev.length);
+  if (refused.length) {
+    p();
+    p('## Refused often');
+    p(`Rules that refused ${REFUSED_OFTEN.refusals} or more times in ${REFUSED_OFTEN.sessions} or more sessions. Find where the refused form comes from (step 6).`);
+    for (const { r, ev, sess } of refused) {
+      p(`- ${r.id} [${r.state} ${r.action}] ${ev.length} refusals in ${sess} sessions`);
+      for (const e of ev.slice(-3)) p(`  refused: ${callText(e)}`);
+    }
   }
 
   // Session starts are bookkeeping, but the rates here are per session, so this reads the whole log.

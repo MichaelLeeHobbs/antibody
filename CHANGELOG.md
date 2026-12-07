@@ -4,6 +4,7 @@ Claude Code notices an update only when the version changes, so every release bu
 
 ## Unreleased
 
+- **The report names rules that keep refusing the same thing, and the review looks for what teaches it** ([#65](https://github.com/MichaelLeeHobbs/antibody/issues/65)). A refusal costs a turn every time, and a rule that refuses dozens of times a week isn't teaching: something (a skill, a doc, a brief) keeps showing sessions the bad form. Now `antibody report` has a "Refused often" section: each rule that refused 10 or more times in the window, in 2 or more sessions, with its last three refused calls. Review step 6 tells the review to find the source and fix it where it is antibody's own, or list it under "Stale elsewhere".
 - **`rule add` refuses two shapes of false positive, and `antibody test` lists them in installed rules** ([#64](https://github.com/MichaelLeeHobbs/antibody/issues/64)). Two families kept turning up in rules the review wrote. Now:
   - **A regex word that ends in `\b`** (`git\s+push\b`, `\bclose\b`) also matches `push-mirror` or `close-all`, because `-` is a word boundary. A rule whose regex does that, probed alone and inside its own fire cases, is refused with the fix: end the word with `(?![\w-])`.
   - **A deny or ask on a named command** (`match.name`) that still fires on its own fire case with `--help` added, and has no pass case for help, gets a warning from `rule add`: a write guard like that refuses a call that only prints help. It warns rather than refuses because a write guard can't be told from any other deny by its shape.
