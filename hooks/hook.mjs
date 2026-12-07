@@ -11,7 +11,12 @@ import { PLUGIN_ROOT, config, ensureDir, inside, lastReview, learnedText, paths 
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
-const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+// Claude Code puts the plugin's bin/ on PATH for the Bash tool, so prompts say the short name (each
+// one is said in every session that hits it, and the full path was ~90 characters of it). Whether
+// PowerShell gets it depends on the version, and its shim drops a double quote inside a note, so a
+// PowerShell call is told the full form.
+const FULL_CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+const cliFor = (tool) => (tool === 'PowerShell' ? FULL_CLI : 'antibody');
 
 const out = (o) => process.stdout.write(JSON.stringify(o));
 // An id as one plain file or folder name. A name of dots alone (".", "..") would be the folder
@@ -220,18 +225,24 @@ function startedAt(input) {
   }
 }
 
-// Old markers are swept now and then: those of calls that never reported back, the hint markers of
-// agents that are long gone (a folder's time is that of its newest marker), and the day markers of
-// recorded crashes.
+// Old markers are swept now and then, each folder after the age its markers stop mattering at. A
+// marker's time is when it was last written (a hint folder's, that of its newest marker). Plans and
+// Stop checks outlive a pause, since a session can be resumed; a background task's marker gives a
+// stall its command and run time; errors holds the day markers of recorded crashes. Snapshots are
+// the review's, and files at the top of state (the tools index, the review and update checks) are
+// each one file, so neither is swept. A folder added here later must be listed to be swept.
+const SWEEP_DAYS = { calls: 2, hints: 2, sessions: 2, errors: 2, bg: 7, plans: 14, stop: 14 };
 function sweep() {
   if (Math.random() > 0.05) return;
-  const old = Date.now() - 2 * 864e5;
-  for (const sub of ['calls', 'hints', 'errors']) {
+  for (const [sub, days] of Object.entries(SWEEP_DAYS)) {
+    const old = Date.now() - days * 864e5;
     try {
       const dir = join(paths().state, sub);
       for (const f of readdirSync(dir)) {
-        const p = join(dir, f);
-        if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        try {
+          const p = join(dir, f);
+          if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        } catch {}
       }
     } catch {}
   }
@@ -314,17 +325,17 @@ async function pre(input) {
     hso.permissionDecisionReason =
       `antibody ${res.reason}` +
       (res.decision === 'deny'
-        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
+        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${cliFor(tool)} note "<why the rule is wrong>"`
         : '');
   }
   // Only a shell command is rewritten: no other tool's input is ever changed.
   const rewritten = shell && res.command && hso.permissionDecision !== 'deny';
   if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
-  const notes = [...res.notes];
-  if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
-  if (notes.length) hso.additionalContext = notes.join('\n');
+  const told = [...(rewritten ? res.rewrites : []), ...res.notes];
+  if (told.length) hso.additionalContext = told.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
-  tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
+  // `rewrite` only when a rewrite said something: T6 counts these, and a quiet one says nothing.
+  tell(input, hso.permissionDecision || (rewritten && res.rewrites.length ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
   // Hints come last, when everything above is settled, so a hint can never cost a refusal, an ask or
   // a rewrite. A refused call carries none and marks none: its text might not be shown, and the hint
   // would be spent. It comes with the agent's next matching call. A shadow hint is only logged, once
@@ -394,8 +405,8 @@ function failure(input) {
   if (found.length) lines.push(`Tracked files with that name: ${found.join(', ')}`);
   lines.push(
     hits.length
-      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${CLI} note ${ev.id} "<what did work>"`
-      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${CLI} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
+      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${cliFor(tool)} note ${ev.id} "<what did work>"`
+      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${cliFor(tool)} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
   );
   if (kind === 'timeout') lines.unshift('This call timed out. If it was waiting for input (a command with no file operand reads stdin), name the file or add `< /dev/null`.');
   out({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: tell(input, hits.length ? 'recall' : 'failure', lines.join('\n'), { about: ev.id, suggested: found.length || undefined }) } });
@@ -476,7 +487,7 @@ async function post(input) {
     if (ti.run_in_background) {
       const resp = typeof input.tool_response === 'string' ? input.tool_response : JSON.stringify(input.tool_response ?? '');
       const id = resp.match(BG_ID)?.[1];
-      if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
+      if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), tool, command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
     }
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
@@ -493,7 +504,7 @@ async function post(input) {
           context.push(tell(
             input,
             'recovery',
-            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${CLI} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
+            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${cliFor(tool)} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
             { about: m.event },
           ));
         }
@@ -511,7 +522,7 @@ async function post(input) {
       input,
       'stall',
       `antibody logged this stop as a possible stall (event ${ev.id}${bg ? `: \`${String(bg.command).slice(0, 120)}\`` : ''}). ` +
-        `If the task hung or misbehaved, record why in one line: ${CLI} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${CLI} note ${ev.id} --type intended "<why you stopped it>"`,
+        `If the task hung or misbehaved, record why in one line: ${cliFor(bg?.tool)} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${cliFor(bg?.tool)} note ${ev.id} --type intended "<why you stopped it>"`,
       { about: ev.id },
     ));
   }
@@ -550,11 +561,13 @@ function stop(input) {
   const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
   writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
   if (!open.length) return;
-  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 100)}\`\n  ${CLI} note ${e.id} "<the fix>"`);
+  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 80)}\``);
   if (open.length > STOP_LIST) lines.push(`- and ${open.length - STOP_LIST} more (antibody report lists them)`);
+  // One PowerShell call in the list and the full form, which works in either shell, is the safe one.
+  const cli = cliFor(open.some((e) => e.tool === 'PowerShell') ? 'PowerShell' : 'Bash');
   const reason =
-    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet. Answer each in one line before you finish: the fix, or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected).\n` +
-    `${lines.join('\n')}\nantibody asks once: it won't stop you again for these.`;
+    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet:\n` +
+    `${lines.join('\n')}\nAnswer each in one line before you finish: ${cli} note <id> "<the fix>", or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected). antibody asks once.`;
   // A Stop block forces one more turn, so each one is logged with the events it asked about.
   out({ decision: 'block', reason: tell(input, 'stop', reason, { events: open.map((e) => e.id) }) });
 }

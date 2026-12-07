@@ -144,12 +144,12 @@ test('the hook logs what it says, who it said it to, and every session start', (
     all.filter((e) => e.kind === 'said').map((e) => [e.what, e.chars, e.agent_id, e.rules ?? e.about ?? e.events]),
     [
       ['deny', deny.permissionDecisionReason.length, 'agent-7', ['core.stdin-hang']],
-      ['rewrite', rw.additionalContext.length, undefined, ['gbw.tail-short-multi']],
       ['failure', failed.additionalContext.length, undefined, failure.id],
       ['stop', stop.reason.length, undefined, [failure.id]],
     ],
-    'one said event per message, none for the call that got no message',
+    'one said event per message, none for the calls that got no message (a quiet rewrite is one)',
   );
+  assert.equal(rw.additionalContext, undefined);
   assert.equal(all.find((e) => e.kind === 'block').agent_id, 'agent-7', 'a rule hit names the subagent it stopped');
   assert.deepEqual(events(env).map((e) => e.kind), ['block', 'rewrite', 'failure'], 'the default view leaves bookkeeping out');
 
@@ -443,7 +443,7 @@ test('the agent type, a subagent start and learned.md change nothing a session i
   writeFileSync(join(after.env.ANTIBODY_HOME, 'learned.md'), LEARNED);
   const b = drive(after.env, { sub: { agent_type: 'Explore' }, spawned: true });
 
-  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'rewrite', 'failure', 'recovery', 'stall', 'stop'], 'the run says something at every step that can');
+  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'failure', 'recovery', 'stall', 'stop'], 'the run says something at every step that can (its rewrite is a quiet one)');
   assert.deepEqual(b.said, a.said);
   assert.deepEqual(b.outs, a.outs);
   assert.equal(b.all.filter((e) => e.kind === 'agent').length, 2, 'the second run did log its subagent starts');

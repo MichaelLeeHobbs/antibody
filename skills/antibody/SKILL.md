@@ -68,4 +68,4 @@ At session start antibody may hand you a notice for the person: what's new since
 
 A what's-new notice with a "By hand" step repeats in every session until the person confirms it. Pass the step on, and run `antibody whats-new --seen` only when they say the step is done (antibody asks them to approve it). Never confirm it for them. In their own terminal the bare `antibody` isn't on PATH, so any antibody command you give them to run there is the full `node ".../bin/antibody.mjs"` form the notice prints.
 
-The full command list is `antibody help`. `antibody` is on PATH in your shell tools; if the shell says it isn't found, use the full `node ".../bin/antibody.mjs"` form that antibody's own messages print.
+The full command list is `antibody help`. `antibody` is on PATH in your shell tools; if the shell says it isn't found, use `node "${CLAUDE_PLUGIN_ROOT}/bin/antibody.mjs"` in its place (antibody's messages to a PowerShell call print that full form).
