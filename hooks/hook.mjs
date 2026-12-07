@@ -205,9 +205,11 @@ async function pre(input) {
   // Only a shell command is rewritten: no other tool's input is ever changed.
   const rewritten = shell && res.command && hso.permissionDecision !== 'deny';
   if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
-  if (res.notes.length) hso.additionalContext = res.notes.join('\n');
+  const told = [...(rewritten ? res.rewrites : []), ...res.notes];
+  if (told.length) hso.additionalContext = told.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
-  tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
+  // `rewrite` only when a rewrite said something: T6 counts these, and a quiet one says nothing.
+  tell(input, hso.permissionDecision || (rewritten && res.rewrites.length ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
   // Hints come last, when everything above is settled, so a hint can never cost a refusal, an ask or
   // a rewrite. A refused call carries none and marks none: its text might not be shown, and the hint
   // would be spent. It comes with the agent's next matching call. A shadow hint is only logged, once

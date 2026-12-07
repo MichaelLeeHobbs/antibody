@@ -361,7 +361,7 @@ test('only a shell tool has a command: on any other tool a command field is an i
     assert.equal(decides(r, bash('twg get x --json')), r.action, r.id);
     assert.equal(decides(r, on('PowerShell', { command: 'twg get x --json' })), r.action, r.id);
   }
-  const untouched = { decision: null, reason: null, command: null, notes: [], hits: [] };
+  const untouched = { decision: null, reason: null, command: null, rewrites: [], notes: [], hits: [] };
   assert.deepEqual(evaluate(mcp('twg get x --json'), [rewrite]), untouched);
   assert.deepEqual(evaluate(mcp('twg get x --json'), [{ ...rewrite, state: 'shadow' }]), untouched, 'a shadow rewrite reports nothing it could not do');
   assert.equal(evaluate(bash('twg get x --json'), [rewrite]).command, 'twg get x');
