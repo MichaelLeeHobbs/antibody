@@ -78,6 +78,7 @@ const { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, re
 const { evaluate, loadRules, makeContext, namedInput, toolIndex } = await import('../lib/rules.mjs');
 const { findMatches, listIssues } = await import('../lib/issues.mjs');
 const { dialectFor, stages } = await import('../lib/shell.mjs');
+const { MISSING, suggest } = await import('../lib/suggest.mjs');
 const { checkEnabled, due, mayTell, notice, whatsNew } = await import('../lib/update.mjs');
 
 // A call's id: the hook's tool_use_id, or a hash of what was called.
@@ -100,11 +101,17 @@ function tell(input, what, text, extra = {}) {
   return text;
 }
 
+// A marker that can't be reached (the state folder is blocked) costs the call's run time in the log,
+// never the failure's own log entry or the fix it hands back.
 function startedAt(input) {
-  const f = callFile(input);
-  const m = readJson(f);
-  try { rmSync(f, { force: true }); } catch {}
-  return m ? m.ts : null;
+  try {
+    const f = callFile(input);
+    const m = readJson(f);
+    try { rmSync(f, { force: true }); } catch {}
+    return m ? m.ts : null;
+  } catch {
+    return null;
+  }
 }
 
 // Old markers are swept now and then: those of calls that never reported back, and the hint markers
@@ -218,8 +225,9 @@ async function pre(input) {
 }
 
 function remember(input, ev, known) {
-  // Watch the next few calls in this session for the one that worked. ev is the redacted copy.
-  writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow }));
+  // Watch the next few calls in this session for the one that worked. ev is the redacted copy. A
+  // watch that can't be written costs the recovery prompt, never what the failure hands back.
+  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow })); } catch {}
 }
 
 const isNote = (line) => line.includes('"kind":"note"');
@@ -249,13 +257,19 @@ function failure(input) {
   if (!interrupt) remember(input, ev, hits.length > 0);
   const lines = [];
   for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${i.fix || 'no fix recorded yet; see the issue file.'}`);
+  // A path that isn't there: no rule can stop a wrong guess, so the tracked files or folders of that
+  // name come back with the failure. Read names a file, Glob a folder, Grep either. The paths go to
+  // the model only; the log keeps how many there were.
+  const asked = tool === 'Read' ? input.tool_input?.file_path : tool === 'Grep' || tool === 'Glob' ? input.tool_input?.path : null;
+  const found = !interrupt && typeof asked === 'string' && MISSING.test(text) ? suggest(asked, input.cwd, { error: text, files: tool !== 'Glob', folders: tool !== 'Read' }) : [];
+  if (found.length) lines.push(`Tracked files with that name: ${found.join(', ')}`);
   lines.push(
     hits.length
       ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${CLI} note ${ev.id} "<what did work>"`
       : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${CLI} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
   );
   if (kind === 'timeout') lines.unshift('This call timed out. If it was waiting for input (a command with no file operand reads stdin), name the file or add `< /dev/null`.');
-  out({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: tell(input, hits.length ? 'recall' : 'failure', lines.join('\n'), { about: ev.id }) } });
+  out({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: tell(input, hits.length ? 'recall' : 'failure', lines.join('\n'), { about: ev.id, suggested: found.length || undefined }) } });
 }
 
 const BG_ID = /(?:background with ID|shell[_ ]?id|task[_ ]?id|bash[_ ]?id|\bID)["':\s]+([\w-]{4,})/i;

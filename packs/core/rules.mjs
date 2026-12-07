@@ -1,14 +1,10 @@
 // The core pack: always on. It protects antibody itself and catches commands that hang.
 import { homedir } from 'node:os';
-import { join, posix } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, paths } from '../../lib/config.mjs';
+import { join } from 'node:path';
+import { PLUGIN_ROOT, claudeDir, config, norm, paths } from '../../lib/config.mjs';
 import { flagValue, hasFlag } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
 
-const norm = (p) => {
-  const s = String(p || '').replace(/\\/g, '/').replace(/^\/([a-z])\//i, '$1:/').toLowerCase();
-  return s ? posix.normalize(s) : s; // folds a/../b and ./x so a protected path can't hide behind them
-};
 const under = (p, dir) => {
   const a = norm(p);
   const b = norm(dir).replace(/\/$/, '');

@@ -14,6 +14,7 @@ antibody watches tool calls. It logs failures, stalls and blocks by itself. Befo
 - **A call was rewritten.** The context says what changed (for example `tail -5 a b` became `tail -n 5 a b`). The rewritten command is what ran.
 - **A tool result came with a hint.** A hint is something antibody learned about the tool or command you just used. It arrives with the result of your first such call, so apply it to the calls after that one. It comes once in a session or subagent, so keep it in mind: antibody won't repeat it.
 - **A failure came back with "Known issue AB-…".** Try that fix first. If it doesn't work, note what did.
+- **A failure came back with "Tracked files with that name: …".** The path you gave doesn't exist, and these are the tracked files or folders that do have that name. If one of them is what you meant, use it for the next call instead of searching.
 - **You stopped a task and antibody logged a possible stall.** If the task hung or misbehaved, note why it hung. If you stopped it on purpose, note it with `--type intended`.
 - **Your task list hasn't changed while you committed, pushed, opened a PR or moved a card.** The person checks progress on that list. Update it so it shows the step you are on; if it already does, carry on.
 
