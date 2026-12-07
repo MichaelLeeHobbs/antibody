@@ -109,10 +109,23 @@ test('PostToolUseFailure: logs, classifies noise, and hands back a known fix', (
 test('stalls: a killed background task and an interrupted call are both logged', () => {
   const h = tempHome();
   cli(h.env, 'init');
+  // Started in the background on purpose: its stop is logged as intended, with its command, and asks nothing.
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch server.ts', run_in_background: true }), tool_response: 'Command running in background with ID: bash_3' });
-  const stop = hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_3' }), tool_response: 'stopped' });
+  assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_3' }), tool_response: 'stopped' }), null);
+  // Moved there by Claude Code after its timeout (the structured result names the task): the stop asks, with the command.
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'pnpm gate' }), tool_response: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bmoved1', timedOutAfterMs: 600000 } });
+  const stop = hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bmoved1' }), tool_response: 'stopped' });
   assert.match(stop.additionalContext, /possible stall/);
-  assert.match(stop.additionalContext, /npx tsx watch server\.ts/);
+  assert.match(stop.additionalContext, /pnpm gate/);
+  // An id in a plain command's output is not a background task.
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'gh run list' }), tool_response: 'ID: 123456 completed' });
+  assert.ok(!existsSync(join(h.env.ANTIBODY_HOME, 'state', 'bg', '123456.json')));
+  // No record at all: asks, as before.
+  assert.match(hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'unknown9' }), tool_response: 'stopped' }).additionalContext, /possible stall/);
+  const stalls = events(h.env).filter((e) => e.kind === 'stall');
+  assert.deepEqual(stalls.map((e) => [e.command, e.how, e.auto]), [['npx tsx watch server.ts', 'asked', 'intended'], ['pnpm gate', 'moved', undefined], [undefined, undefined, undefined]]);
+  assert.ok(stalls.every((e) => e.ranMs === undefined || typeof e.ranMs === 'number'));
+  assert.equal(events(h.env, { all: true }).filter((e) => e.kind === 'said' && e.what === 'stall').length, 2, 'T5: two stall prompts, not three');
 
   const c = call('Bash', { command: 'grep -n foo $EMPTY' });
   hook(h.env, { hook_event_name: 'PreToolUse', ...c });
