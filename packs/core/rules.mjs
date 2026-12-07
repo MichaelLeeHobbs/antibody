@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, norm, paths } from '../../lib/config.mjs';
 import { DIALECT, flagValue, hasFlag, stages } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
-import { SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
+import { ON_COMMAND, ON_RULE, SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
 
 const under = (p, dir) => {
   const a = norm(p);
@@ -31,17 +31,23 @@ function allStages(ctx) {
   }
   return out;
 }
-// The command's text names antibody, then `share` and `--submit` with no command separator between,
+// The command's text names antibody, then `share` and `flag` with no command separator between,
 // however it is wrapped (`$(which antibody)`, Invoke-Expression, Start-Process). Each occurrence of the
 // name is read over a bounded window, so a long command costs linear time.
-function namesShareSubmit(text) {
+function namesShare(text, flag) {
+  const after = new RegExp(`${flag}\\b`);
   for (const m of String(text).matchAll(/antibody(?:\.mjs|\.cmd)?\b/gi)) {
     const seg = text.slice(m.index + m[0].length, m.index + m[0].length + 620).split(/[;&|\n]/, 1)[0];
     const s = seg.search(/\bshare\b/);
-    if (s >= 0 && s <= 300 && /--submit\b/.test(seg.slice(s))) return true;
+    if (s >= 0 && s <= 300 && after.test(seg.slice(s))) return true;
   }
   return false;
 }
+// A stage that runs antibody's `share` with `flag`.
+const runsShare = (flag) => (s) => {
+  const i = antibodyAt(s);
+  return i >= 0 && s.argv[i + 1] === 'share' && s.argv.includes(flag);
+};
 // gh opening an issue on antibody's repository (by --repo, -R, GH_REPO= or the API path) that names a field report.
 const ghReport = (st) => {
   const i = runsAt(st, isGh);
@@ -231,11 +237,8 @@ export default [
     message: SUBMIT_RULE,
     check(ctx) {
       const all = allStages(ctx);
-      const st = all.find((s) => {
-        const i = antibodyAt(s);
-        return i >= 0 && s.argv[i + 1] === 'share' && s.argv.includes('--submit');
-      });
-      if (!st && !all.some(ghReport) && !(ctx.command && namesShareSubmit(ctx.command))) return null;
+      const st = all.find(runsShare('--submit'));
+      if (!st && !all.some(ghReport) && !(ctx.command && namesShare(ctx.command, '--submit'))) return null;
       const value = (f) => (st && st.argv.indexOf(f) > 0 ? st.argv[st.argv.indexOf(f) + 1] : undefined);
       return { action: 'ask', message: this.message, forPerson: sendCommand(value('--submit'), value('--as')) };
     },
@@ -252,6 +255,37 @@ export default [
         'antibody share', 'antibody share --out /tmp/r.md', 'antibody share --days 14 --out r.md', 'antibody bug --submit b.md --title x', 'cat r.md', 'grep share --submit notes.md', 'echo antibody share',
         'antibody share --out r.md && antibody bug --submit b.md --title x', 'gh issue create --repo MichaelLeeHobbs/antibody --title "hook crash" --body-file b.md', 'gh issue list -R MichaelLeeHobbs/antibody --search "Field report"',
         'gh issue create --repo someone/else --title "Field report: x"',
+        'antibody share --on', 'antibody share --off', 'antibody share --question', 'bash -c "antibody share --off"', '$(which antibody) share --on',
+      ],
+    },
+  },
+  {
+    // Saying yes to the weekly ask is the person's alone, as sending is; saying no needs nobody, so
+    // `share --off` gets no decision in any mode.
+    id: 'core.confirm-share-on',
+    tools: ['Bash', 'PowerShell'],
+    action: 'ask',
+    person: true,
+    message: ON_RULE,
+    check(ctx) {
+      const on = allStages(ctx).some(runsShare('--on')) || (ctx.command && namesShare(ctx.command, '--on'));
+      return on ? { action: 'ask', message: this.message, forPerson: ON_COMMAND } : null;
+    },
+    cases: {
+      fire: [
+        'antibody share --on', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --on', { tool: 'PowerShell', command: 'antibody share --on' }, 'cd /tmp && antibody share --on',
+        'FOO=1 antibody share --on', 'timeout 60 antibody share --on', 'env FOO=1 antibody share --on', 'command antibody share --on', 'exec antibody share --on', 'nohup antibody share --on', 'nice antibody share --on', 'time antibody share --on', 'sudo antibody share --on',
+        'bash -c "antibody share --on"', "sh -c 'antibody share --on'", 'echo x | xargs antibody share --on', '$(which antibody) share --on', 'npx antibody share --on',
+        './bin/antibody.mjs share --on', 'C:/x/bin/antibody.mjs share --on', 'bun bin/antibody.mjs share --on', 'node bin/antibody.mjs share --on', 'deno run bin/antibody.mjs share --on',
+        { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','share','--on'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody share --on"' },
+      ],
+      pass: [
+        'antibody share --off', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --off', { tool: 'PowerShell', command: 'antibody share --off' }, 'cd /tmp && antibody share --off',
+        'FOO=1 antibody share --off', 'timeout 60 antibody share --off', 'env FOO=1 antibody share --off', 'command antibody share --off', 'exec antibody share --off', 'nohup antibody share --off', 'nice antibody share --off', 'time antibody share --off', 'sudo antibody share --off',
+        'bash -c "antibody share --off"', "sh -c 'antibody share --question'", 'echo --off | xargs antibody share', '$(which antibody) share --off', 'npx antibody share --question',
+        './bin/antibody.mjs share --off', 'C:/x/bin/antibody.mjs share --question', 'bun bin/antibody.mjs share --off', 'node bin/antibody.mjs share --question', 'deno run bin/antibody.mjs share --off',
+        { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','share','--off'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody share --question"' },
+        'antibody share --question', 'antibody share --out r.md', 'antibody share --submit r.md', 'echo antibody share', 'grep share --on notes.md', 'antibody share --off && echo --on',
       ],
     },
   },

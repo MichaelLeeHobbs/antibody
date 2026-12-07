@@ -573,7 +573,7 @@ function reviewNotice(now = Date.now()) {
 // a review that's overdue. The update check itself
 // runs in its own process, at most once a day, so a slow network never holds up the session; what it
 // finds shows at the next start.
-function sessionStart(input) {
+async function sessionStart(input) {
   // After a compaction or a clear, Claude Code loads CLAUDE.md again but not what a hook said earlier,
   // so the session's hints must come again: its own markers go (a subagent's context is not the one
   // that changed, so its markers stay). Nothing else happens at such a start.
@@ -581,23 +581,48 @@ function sessionStart(input) {
     if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', safe(input.session_id)), { recursive: true, force: true }); } catch {}
     return;
   }
-  const msgs = [whatsNew()];
+  // Each notice is a part, named, so `antibody friction` can count a part's characters out of the one
+  // `said` event that carries them all.
+  const parts = [['whats-new', whatsNew()]];
   if (checkEnabled()) {
     if (due()) spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'update-check', '--quiet'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    msgs.push(notice());
+    parts.push(['update', notice()]);
   }
-  msgs.push(reviewNotice());
+  parts.push(['review', reviewNotice()]);
+  // Field reports: the one opt-in question, then the weekly ask for those who said yes. Both are
+  // decided before this start is logged, from a session's own start only: not a resume, and never in
+  // a subagent. A failure here costs the notice, never the others.
+  const setUp = existsSync(paths().home);
+  if (setUp && input.source === 'startup' && !input.agent_id && isRealTraffic(input)) {
+    try {
+      const { question, weeklyAsk } = await import('../lib/share.mjs');
+      parts.push(['share-question', question()], ['share-ask', weeklyAsk()]);
+    } catch (e) {
+      await crashed(e);
+    }
+  }
   // Every session start is logged, so rates can be counted per session and not only per session that
   // had a failure. It comes after the notices, which tell a fresh install from an older one by
   // whether the log exists yet, and an install that was never set up logs nothing.
-  const setUp = existsSync(paths().home);
   // `learned` is how many characters of learned.md this session starts with.
   if (setUp && isRealTraffic(input)) log(input, { kind: 'session', cwd: input.cwd, source: input.source, learned: learnedText().length });
-  const text = msgs.filter(Boolean).join('\n');
+  const shown = parts.filter(([, t]) => t);
+  const text = shown.map(([, t]) => t).join('\n');
+  if (!text) return;
+  const has = (what) => shown.some(([w]) => w === what);
+  const how = [
+    has('share-question') ? 'Pass the field report question on word for word at the end of your first reply, and anything else in one line.' : 'Pass it on in one line at the end of your first reply.',
+    'Run the update, the review or `antibody whats-new --seen` only when the person asks; --seen only after they say the step is done.',
+  ];
+  if (has('share-question') || has('share-ask')) {
+    const { ASK_HOW, QUESTION_HOW } = await import('../lib/share.mjs');
+    if (has('share-question')) how.push(QUESTION_HOW);
+    if (has('share-ask')) how.push(ASK_HOW);
+  }
   // The CLI shows systemMessage, but the desktop app doesn't, so Claude gets the text too and passes it on.
-  if (text) out({
-    systemMessage: setUp ? tell(input, 'session-start', text) : text,
-    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\nPass it on in one line at the end of your first reply. Run the update, the review or \`antibody whats-new --seen\` only when the person asks; --seen only after they say the step is done.` },
+  out({
+    systemMessage: setUp ? tell(input, 'session-start', text, { parts: Object.fromEntries(shown.map(([w, t]) => [w, t.length])) }) : text,
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\n${how.join(' ')}` },
   });
 }
 
@@ -609,7 +634,7 @@ function agentStart(input) {
 }
 
 try {
-  if (event === 'SessionStart') sessionStart(input);
+  if (event === 'SessionStart') await sessionStart(input);
   else if (event === 'SubagentStart') agentStart(input);
   else if (event === 'PreToolUse') await pre(input);
   else if (event === 'PostToolUseFailure') failure(input);

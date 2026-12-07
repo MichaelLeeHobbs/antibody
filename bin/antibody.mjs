@@ -4,7 +4,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileS
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, pluginDisabled } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, pluginDisabled, updateUserConfig } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, scrub, signature } from '../lib/events.mjs';
 import { crashes, friction } from '../lib/friction.mjs';
@@ -15,7 +15,7 @@ import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } fro
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
-import { CHANGED, NEEDS_AS, NOT_DRAFT, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, recordSent, rescrubbed, reportTitle, sendCommand, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
+import { CHANGED, NEEDS_AS, NOT_DRAFT, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -75,6 +75,12 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         from your GitHub account, with gh; <login> must be the account
                                         gh is signed in as. Only the person runs this: a session that
                                         can't ask them is refused
+  share --on | --off                    turn the weekly ask to send a field report on (only the
+                                        person: a session that can't ask them is refused) or off
+                                        (anyone, any time). It asks only when there is something
+                                        to report, first 7 days after --on
+  share --question                      the one question whether to turn the weekly ask on: printed
+                                        once per data folder, and only if you haven't answered
   note [<event id> | --rule <rule id>] [--type fix|test|intended] <text...>
                                         answer a failure, stall or block: what fixed (or caused) it
                                         (fix, the default), or that it was a test, lint or typecheck
@@ -137,10 +143,11 @@ function saveRuleState(id, state) {
     return `rules/${basename(f)}`;
   }
   // Shipped rules and local guards keep their files; their state lives in config.json.
-  const file = paths().config;
-  const c = existsSync(file) ? JSON.parse(readText(file)) : {};
-  c.ruleState = { ...(c.ruleState || {}), [id]: state };
-  writeFileSync(file, JSON.stringify(c, null, 2) + '\n');
+  try {
+    updateUserConfig((c) => { c.ruleState = { ...(c.ruleState || {}), [id]: state }; });
+  } catch (e) {
+    fail(e.message);
+  }
   return 'config.json ruleState';
 }
 
@@ -408,6 +415,22 @@ async function main() {
     }
 
     case 'share': {
+      const forms = ['--on', '--off', '--question'].filter((f) => args.includes(f));
+      if (forms.length) {
+        if (args.length > 1) fail('share --on, --off and --question each go on their own.');
+        try {
+          if (forms[0] === '--question') {
+            const q = question({ wait: 2000 });
+            if (q) say(q);
+            return;
+          }
+          setShare(forms[0] === '--on');
+        } catch (e) {
+          fail(e.message);
+        }
+        say(forms[0] === '--on' ? ON_DONE : OFF_DONE);
+        return;
+      }
       if (args.includes('--submit')) {
         const file = opt('--submit');
         const as = opt('--as');
