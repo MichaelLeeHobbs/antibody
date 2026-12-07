@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, call, cli, hook, tempHome } from './helpers.mjs';
+import { ROOT, addRule, call, cli, hook, tempHome } from './helpers.mjs';
 
 const h = tempHome();
 process.env.ANTIBODY_HOME = h.env.ANTIBODY_HOME;
@@ -266,16 +266,39 @@ test('toolIndex: the tools of every rule that is not retired, as patterns', () =
   assert.equal(covers([...rules, compile({ id: 'd', tools: ['*'], check: () => null })], 'Glob'), true, 'a rule on * covers every tool');
 });
 
-test('every rule the README shows is one rule add would take: known keys, a fire and a pass case, all passing', () => {
-  // Other json blocks in the README are settings and issue snippets, some of them not whole JSON.
+// The rules a Markdown file shows in its fenced json blocks, at any indent. The other json blocks
+// are settings, issue snippets and patches, some of them not whole JSON.
+function rulesShownIn(...path) {
   const json = (text) => { try { return JSON.parse(text); } catch { return {}; } };
-  const shown = [...readFileSync(join(ROOT, 'README.md'), 'utf8').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map((x) => json(x[1])).filter((x) => x.id && x.match);
+  return [...readFileSync(join(ROOT, ...path), 'utf8').matchAll(/```json\r?\n([\s\S]*?)\r?\n[ \t]*```/g)].map((x) => json(x[1])).filter((x) => x.id && x.match);
+}
+// What `rule add` asks of a rule: known keys, a fire and a pass case, all passing.
+function addable(r) {
+  assert.deepEqual(vet(r), [], r.id);
+  assert.ok(r.cases.fire.length && r.cases.pass.length, r.id);
+  assert.deepEqual(testRule(compile(r)), [], r.id);
+}
+
+test('every rule the README shows is one rule add would take: known keys, a fire and a pass case, all passing', () => {
+  const shown = rulesShownIn('README.md');
   assert.deepEqual(shown.map((r) => r.id), ['mycli.show-positional', 'grep.whole-node-modules', 'mycli.ids-positional']);
-  for (const r of shown) {
-    assert.deepEqual(vet(r), [], r.id);
-    assert.ok(r.cases.fire.length && r.cases.pass.length, r.id);
-    assert.deepEqual(testRule(compile(r)), [], r.id);
-  }
+  for (const r of shown) addable(r);
+});
+
+test('the hint the review prompt shows is a whole hint rule, and rule add takes it in shadow', () => {
+  const shown = rulesShownIn('commands', 'review.md');
+  assert.deepEqual(shown.map((r) => [r.id, r.action]), [['mycli.ids-positional', 'hint']]);
+  const [r] = shown;
+  // What the prompt tells the review every hint carries.
+  assert.ok(Array.isArray(r.tools) && r.tools.length, 'tools');
+  assert.ok(typeof r.message === 'string' && r.message, 'message');
+  assert.match(r.issue, /^AB-\d{4}$/);
+  addable(r);
+  const t = tempHome();
+  cli(t.env, 'init');
+  addRule(t, r, { promote: false });
+  assert.match(cli(t.env, 'rules').out, /^shadow +hint +0 hits +mycli\.ids-positional /m);
+  t.done();
 });
 
 const ruleFile = (dir, name, rule) => { const f = join(dir, name); writeFileSync(f, JSON.stringify(rule)); return f; };
