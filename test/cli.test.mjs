@@ -99,8 +99,30 @@ test('issues: add, fix, computed status, search', () => {
   const stall = { id: 'x1', ts: new Date().toISOString(), kind: 'stall', session_id: 's1', tool: 'Bash', command: 'grep -n TODO' };
   writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify(stall) + '\n', { flag: 'a' });
   assert.match(cli(h.env, 'issues').out, /^recurring/m, 'the stall came after the first fix');
-  cli(h.env, 'issue', 'fix', 'AB-0001', 'a hint now says so at first use');
+  // With no text the fix it has is kept, word for word, and the watch starts again. Nothing of the
+  // text passes through a shell, so quotes, %NAME% and a backslash come back as they went in.
+  const odd = 'Name the file: grep -n "TODO" %USERPROFILE%\\notes.txt, never `grep TODO` alone.';
+  const file = join(h.env.ANTIBODY_HOME, 'issues', 'AB-0001.md');
+  writeFileSync(file, readFileSync(file, 'utf8').replace(JSON.stringify('core.stdin-hang now refuses it'), JSON.stringify(odd)));
+  assert.ok(readFileSync(file, 'utf8').includes(JSON.stringify(odd)), 'the control: the issue holds the odd fix');
+  const before = JSON.parse(readFileSync(file, 'utf8').split('---\n')[1]);
+  const kept = cli(h.env, 'issue', 'fix', 'AB-0001');
+  assert.equal(kept.code, 0, kept.err);
+  assert.match(kept.out, /^AB-0001 fix kept as it is; now watching for recurrence$/m);
+  const after = JSON.parse(readFileSync(file, 'utf8').split('---\n')[1]);
+  assert.equal(after.fix, odd);
+  assert.ok(Date.parse(after.fixedAt) > Date.parse(before.fixedAt), 'the watch starts again');
   assert.match(cli(h.env, 'issues').out, /^watching/m, 'failures before the new fix no longer count against it');
+  // An issue with no fix has nothing to keep, and a sighting always needs its text.
+  const g = join(h.dir, 'bare.md');
+  writeFileSync(g, '---\n{"title":"no fix yet"}\n---\n\nbody\n');
+  cli(h.env, 'issue', 'add', g);
+  const bare = cli(h.env, 'issue', 'fix', 'AB-0002');
+  assert.equal(bare.code, 1);
+  assert.match(bare.err, /Give the text: AB-0002 has no fix to keep\./);
+  assert.match(cli(h.env, 'issue', 'seen', 'AB-0001').err, /Give the text\./);
+  cli(h.env, 'issue', 'fix', 'AB-0001', 'a hint now says so at first use');
+  assert.match(cli(h.env, 'issue', 'show', 'AB-0001').out, /a hint now says so at first use/, 'text given still replaces the fix');
   assert.match(cli(h.env, 'search', 'stdin').out, /AB-0001/);
   h.done();
 });

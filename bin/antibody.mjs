@@ -71,7 +71,8 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   issues [--all]                        every issue with its computed status
   issue show <id>                       one issue in full
   issue add <file.md>                   add an issue (JSON front matter + Markdown body)
-  issue fix <id> <text...>              record the fix (starts the "watching" clock)
+  issue fix <id> [<text...>]            record the fix (starts the "watching" clock);
+                                        with no text, keep the fix it has and start the clock again
   issue seen <id> <text...>             add a sighting by hand
   issue archive <id> [--project] <why...>  close an issue by hand: clears its matcher so its fix
                                         is no longer handed back; --project marks it a defect in
@@ -443,13 +444,18 @@ async function main() {
       }
       if (sub === 'fix' || sub === 'seen') {
         const i = readIssue(args.shift()) || fail('No such issue');
-        const text = args.join(' ').trim() || fail('Give the text.');
+        const given = args.join(' ').trim();
+        // `fix` with no text records the issue's own fix again: the same words, watched from now. The
+        // words are what a session is handed when the failure happens, and passed through a shell
+        // they can come back changed (quotes dropped, a %NAME% filled in), so they stay in the file.
+        const kept = sub === 'fix' && !given && typeof i.fix === 'string' && i.fix.trim() !== '';
+        const text = kept ? i.fix : given || fail(sub === 'fix' ? `Give the text: ${i.id} has no fix to keep.` : 'Give the text.');
         // A hand-archived issue has no matcher, so a fix on it could never be watched for recurrence.
         if (sub === 'fix' && i.archivedAt) fail(`${i.id} was archived by hand (${i.cause === 'project' ? 'a project defect' : 'closed'}); write a new issue for Claude's part instead.`);
         if (sub === 'fix') Object.assign(i, { fix: text, fixedAt: new Date().toISOString() });
         else i.seen = [...(i.seen || []), `${new Date().toISOString().slice(0, 10)}, ${text}`];
         writeIssue(i);
-        say(`${i.id} ${sub === 'fix' ? 'fix recorded; now watching for recurrence' : 'sighting added'}`);
+        say(`${i.id} ${sub !== 'fix' ? 'sighting added' : kept ? 'fix kept as it is; now watching for recurrence' : 'fix recorded; now watching for recurrence'}`);
         return;
       }
       if (sub === 'archive') {
