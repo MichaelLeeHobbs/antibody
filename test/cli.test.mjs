@@ -125,7 +125,7 @@ test('issue archive: clears the matcher, --project retires its rules', () => {
   writeFileSync(f, '---\n{"title":"pnpm add rewrites workspace links","when":{"tool":"Bash","command":"^pnpm add"},"fix":"read the lockfile diff"}\n---\n');
   cli(h.env, 'issue', 'add', f);
   const r = join(h.dir, 'r.json');
-  writeFileSync(r, JSON.stringify({ id: 'x.pnpm', issue: 'AB-0001', match: { name: 'pnpm', command: '\\badd\\b' }, message: 'm', cases: { fire: ['pnpm add zod'], pass: ['pnpm install'] } }));
+  writeFileSync(r, JSON.stringify({ id: 'x.pnpm', issue: 'AB-0001', match: { name: 'pnpm', command: '\\badd(?![\\w-])' }, message: 'm', cases: { fire: ['pnpm add zod'], pass: ['pnpm install'] } }));
   assert.equal(cli(h.env, 'rule', 'add', r).code, 0);
   assert.match(cli(h.env, 'issue', 'archive', 'AB-0001').err, /Give the reason/);
   const out = cli(h.env, 'issue', 'archive', 'AB-0001', '--project', 'a the-portal version range, not a Claude failure');
@@ -152,7 +152,7 @@ test('rules: add starts in shadow, promote runs the cases, report shows hits', (
   const h = tempHome();
   cli(h.env, 'init');
   const f = join(h.dir, 'twg.json');
-  writeFileSync(f, JSON.stringify({ id: 'twg.get-positional', match: { name: 'twg', command: '\\bworkitem\\s+get\\b', hasFlag: '--id' }, message: 'keys are positional', cases: { fire: ['twg jira workitem get --id MED-1'], pass: ['twg jira workitem get MED-1'] } }));
+  writeFileSync(f, JSON.stringify({ id: 'twg.get-positional', match: { name: 'twg', command: '\\bworkitem\\s+get(?![\\w-])', hasFlag: '--id' }, message: 'keys are positional', cases: { fire: ['twg jira workitem get --id MED-1'], pass: ['twg jira workitem get MED-1'] } }));
   const add = cli(h.env, 'rule', 'add', f);
   assert.equal(add.code, 0, add.err);
   assert.match(add.out, /\(shadow\)/);

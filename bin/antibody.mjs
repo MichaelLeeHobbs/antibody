@@ -11,7 +11,7 @@ import { crashes, friction } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
-import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
+import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
@@ -174,6 +174,10 @@ function checkNewRule(r, rules) {
   const wrong = vet(r);
   if (wrong.length) fail(`${r.id}: ${wrong.join('\n')}`);
   if (!r.cases?.fire?.length || !r.cases?.pass?.length) fail(`${r.id}: give at least one "fire" and one "pass" case`);
+  const lints = lint(compile(r));
+  const refused = lints.filter((x) => x.refuse);
+  if (refused.length) fail(`${r.id}: ${refused.map((x) => x.message).join('\n')}`);
+  for (const x of lints) say(`note: ${r.id}: ${x.message}`);
 }
 
 // The permission entries antibody needs in ~/.claude/settings.json. No entry names the plugin's
@@ -759,6 +763,7 @@ async function main() {
     case 'test': {
       const { rules, errors } = await loadRules();
       let bad = errors.length;
+      let linted = 0;
       errors.forEach((e) => say(`FAIL  load: ${e}`));
       for (const r of rules) {
         // A rule file written by hand or by `apply` never went through `rule add`'s check, and a key
@@ -774,7 +779,10 @@ async function main() {
         if (f.length) bad++;
         say(`${f.length ? 'FAIL' : 'ok  '}  ${r.id}  (${(r.cases?.fire || []).length} fire, ${(r.cases?.pass || []).length} pass)`);
         for (const x of f) say(`        ${JSON.stringify(x)}`);
+        // Listed, not failed: a rule already installed keeps working until the review narrows it.
+        for (const m of r.state === 'retired' ? [] : lint(r)) { linted++; say(`LINT  ${r.id}: ${m.message}`); }
       }
+      if (linted) say(`${linted} lint findings above: they don't fail this run; rule add refuses the regex ones in a new rule.`);
       say(`${rules.length} rules, ${bad} failing`);
       process.exit(bad ? 1 : 0);
     }
