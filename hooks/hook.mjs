@@ -1,15 +1,22 @@
 // antibody's one hook entry point, for SessionStart, SubagentStart, PreToolUse, PostToolUse,
 // PostToolUseFailure, Stop and SubagentStop.
 // It must never break a session: every error is swallowed and the hook exits 0, which lets the
-// call through.
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
-import { PLUGIN_ROOT, config, ensureDir, lastReview, learnedText, paths } from '../lib/config.mjs';
+// call through. A crash of antibody's own is recorded first, as an `error` event (crashed()).
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+// Imported before the try that records a crash: recording needs it (and lib/events.mjs), so a
+// release that can't import either can't record anything. The CLI imports both and fails loudly.
+import { PLUGIN_ROOT, config, ensureDir, inside, lastReview, learnedText, paths } from '../lib/config.mjs';
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
-const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+// Claude Code puts the plugin's bin/ on PATH for the Bash tool, so prompts say the short name (each
+// one is said in every session that hits it, and the full path was ~90 characters of it). Whether
+// PowerShell gets it depends on the version, and its shim drops a double quote inside a note, so a
+// PowerShell call is told the full form.
+const FULL_CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+const cliFor = (tool) => (tool === 'PowerShell' ? FULL_CLI : 'antibody');
 
 const out = (o) => process.stdout.write(JSON.stringify(o));
 // An id as one plain file or folder name. A name of dots alone (".", "..") would be the folder
@@ -22,6 +29,90 @@ function stateFile(...parts) {
   return join(dir, parts[parts.length - 1]);
 }
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+
+// What a crash's message keeps: quoted strings, anything that looks like a path and long numbers are
+// cut, since they can name a person's folders, files or data, and a number can change on every call.
+// A quote runs to its close or to the end of the text. A path may hold spaces: after its first word
+// it goes on over up to two plain words when a word with a separator follows ("C:/Users/Alice Smith
+// Jones/app"), and any other word holding a separator is a path too. Every scan is linear and the
+// text is cut short first: this runs inside the hook, on errors that can be megabytes long.
+const QUOTED = /"[^"]*(?:"|$)|(?<![A-Za-z0-9])'[^']*(?:'|$)|`[^`]*(?:`|$)/g;
+const PATHLIKE = /(?:\b[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/]|(?<![\w.~-])[\\/](?=[^\s\\/]))[^\s"'`]{0,300}(?:(?: [^\s"'`\\/]{1,100}){0,2} [^\s"'`\\/]{0,100}[\\/][^\s"'`]{0,300}){0,20}/g;
+const SLASHED = /(?<!\S)\S*[\\/]\S*/g;
+const bare = (text) => String(text).slice(0, 4000).replace(QUOTED, '<quoted>').replace(PATHLIKE, '<path>').replace(SLASHED, '<path>').replace(/\d{4,}/g, '<n>').replace(/\s+/g, ' ').trim().slice(0, 300);
+// The first stack line inside the plugin's own folder, as `lib/rules.mjs:311`: a person's own file
+// further up the stack (a guard's helper) may sit under a folder named lib too. Stack lines name
+// files as file:/// URLs, or as paths; either spelling of either root counts, in any case.
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+let frameRe;
+function frameOf(err, message) {
+  const stack = typeof err?.stack === 'string' ? err.stack : '';
+  if (!frameRe) {
+    const roots = [...new Set([PLUGIN_ROOT, dirname(dirname(fileURLToPath(import.meta.url)))])].flatMap((r) => [pathToFileURL(r).href, r]);
+    const spelled = roots.map((r) => r.replace(/[\\/]+$/, '').split(/[\\/]+/).map(escapeRe).join('[\\\\/]+'));
+    frameRe = new RegExp(`(?:${spelled.join('|')})[\\\\/]+((?:hooks|lib|bin)[\\\\/][\\w.-]{1,80}|packs[\\\\/][\\w.-]{1,80}[\\\\/][\\w.-]{1,80}):(\\d{1,7})`, 'i');
+  }
+  // The stack starts with the message, which could hold a line that only looks like a frame. It is
+  // found by the message, not by the name, which can change after the stack was taken.
+  const cut = typeof message === 'string' && message ? stack.indexOf(message) : -1;
+  const rest = cut >= 0 ? stack.slice(cut + message.length) : stack;
+  for (const line of rest.split('\n', 100)) {
+    if (!/^\s{0,16}at /.test(line)) continue;
+    const m = line.slice(0, 2000).match(frameRe);
+    if (m) return `${m[1].replace(/\\/g, '/')}:${m[2]}`;
+  }
+  return undefined;
+}
+// append() swallows a failed write, so whether a line landed is read back from the end of the log.
+function inLog(id) {
+  const fd = openSync(paths().events, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const n = Math.min(size, 65536);
+    const buf = Buffer.alloc(n);
+    readSync(fd, buf, 0, n, size - n);
+    return buf.toString('utf8').includes(id);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+let input;
+let event;
+
+// One `error` event for a crash of antibody's own, at most once a day per crash: a hook that crashes
+// on every call would otherwise write a line per call. It holds what failed and where in the plugin,
+// never the call's input, the working folder or anything a session wrote. It runs only after
+// something went wrong, and nothing in it can throw: with a state folder that can't be written,
+// nothing is recorded, and a day marker whose event didn't reach the log is taken back. `parse`: the
+// hook's input couldn't be read, and that error's message quotes the input, so only its name is
+// kept; so is a JSON parse error's anywhere else, whose message quotes what was parsed.
+async function crashed(err, { parse = false } = {}) {
+  let marker;
+  try {
+    if (process.env.ANTIBODY_DRY_RUN) return;
+    const get = (f) => { try { return f(); } catch { return undefined; } };
+    const word = (v, n) => (typeof v === 'string' && v ? v.slice(0, n) : undefined);
+    const name = get(() => (typeof err?.name === 'string' && /^[\w$.-]{1,60}$/.test(err.name) ? err.name : undefined)) ?? typeof err;
+    const code = get(() => (Number.isInteger(err.code) || (typeof err.code === 'string' && /^[\w.-]{1,60}$/.test(err.code)) ? err.code : undefined));
+    const raw = get(() => (err instanceof Error || typeof err?.message === 'string' ? err.message : undefined));
+    const text = get(() => String(raw ?? err)) ?? '';
+    const message = parse || (name === 'SyntaxError' && /JSON/.test(text)) ? name : bare(text);
+    const frame = get(() => frameOf(err, raw));
+    const { append } = await import('../lib/events.mjs');
+    const { createHash } = await import('node:crypto');
+    const version = await import('../lib/update.mjs').then((m) => m.installedVersion(), () => undefined);
+    // Digits are left out of the key, so a crash that names a time or an offset is still one crash.
+    const key = createHash('sha1').update(JSON.stringify([(message || '').replace(/\d+/g, '#'), frame ?? null])).digest('hex').slice(0, 16);
+    const f = stateFile('errors', `${new Date().toISOString().slice(0, 10)}-${key}`);
+    closeSync(openSync(f, 'wx'));
+    marker = f;
+    const e = append({ kind: 'error', session_id: word(input?.session_id, 200), hook: word(event, 60), tool: word(input?.tool_name, 200), name, code, message: message || undefined, frame, version: word(version, 40) });
+    if (!inLog(e.id)) throw new Error('not logged');
+  } catch {
+    if (marker) try { rmSync(marker, { force: true }); } catch {}
+  }
+}
 
 // The tools index (state/tools.json): a pattern for every tool that a rule in effect names, so a
 // pre-call for any other tool leaves right here, before the rules and the rest of this file's
@@ -47,12 +138,13 @@ function rulesStamp() {
   return { stamp: JSON.stringify([...shipped, ...local]), newest: Math.max(...local.map((r) => r[2])) };
 }
 
-let input;
-let event;
 try {
   input = JSON.parse(readFileSync(0, 'utf8') || '{}');
   event = input.hook_event_name || process.argv[2];
-} catch {
+} catch (e) {
+  input = {};
+  event = process.argv[2];
+  await crashed(e, { parse: true });
   process.exit(0);
 }
 // Set when the index was looked at and not believed: the stamp to write it under. It is taken before
@@ -71,15 +163,34 @@ if (event === 'PreToolUse' && typeof input.tool_name === 'string' && !ALWAYS.has
   } catch {}
 }
 
-// Loaded after that exit, so it costs little more than Node starting.
-const { spawn } = await import('node:child_process');
-const { createHash } = await import('node:crypto');
-const { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } = await import('../lib/events.mjs');
-const { evaluate, loadRules, makeContext, namedInput, toolIndex } = await import('../lib/rules.mjs');
-const { findMatches, listIssues } = await import('../lib/issues.mjs');
-const { dialectFor, stages } = await import('../lib/shell.mjs');
-const { MISSING, suggest } = await import('../lib/suggest.mjs');
-const { checkEnabled, due, mayTell, notice, whatsNew } = await import('../lib/update.mjs');
+// Loaded after that exit, so it costs little more than Node starting. A release whose files fail to
+// import is recorded like any other crash.
+let modules;
+try {
+  modules = await Promise.all([
+    import('node:child_process'),
+    import('node:crypto'),
+    import('../lib/events.mjs'),
+    import('../lib/rules.mjs'),
+    import('../lib/issues.mjs'),
+    import('../lib/shell.mjs'),
+    import('../lib/suggest.mjs'),
+    import('../lib/update.mjs'),
+  ]);
+} catch (e) {
+  await crashed(e);
+  process.exit(0);
+}
+const [
+  { spawn },
+  { createHash },
+  { append, autoClass, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead },
+  { evaluate, loadRules, makeContext, namedInput, toolIndex },
+  { findMatches, listIssues },
+  { dialectFor, stages },
+  { MISSING, suggest },
+  { checkEnabled, due, mayTell, notice, whatsNew },
+] = modules;
 
 // A call's id: the hook's tool_use_id, or a hash of what was called.
 const callId = (input) => safe(input.tool_use_id || createHash('sha1').update(JSON.stringify([input.tool_name, input.tool_input])).digest('hex').slice(0, 16));
@@ -114,17 +225,24 @@ function startedAt(input) {
   }
 }
 
-// Old markers are swept now and then: those of calls that never reported back, and the hint markers
-// of agents that are long gone (a folder's time is that of its newest marker).
+// Old markers are swept now and then, each folder after the age its markers stop mattering at. A
+// marker's time is when it was last written (a hint folder's, that of its newest marker). Plans and
+// Stop checks outlive a pause, since a session can be resumed; a background task's marker gives a
+// stall its command and run time; errors holds the day markers of recorded crashes. Snapshots are
+// the review's, and files at the top of state (the tools index, the review and update checks) are
+// each one file, so neither is swept. A folder added here later must be listed to be swept.
+const SWEEP_DAYS = { calls: 2, hints: 2, sessions: 2, errors: 2, bg: 7, plans: 14, stop: 14 };
 function sweep() {
   if (Math.random() > 0.05) return;
-  const old = Date.now() - 2 * 864e5;
-  for (const sub of ['calls', 'hints']) {
+  for (const [sub, days] of Object.entries(SWEEP_DAYS)) {
+    const old = Date.now() - days * 864e5;
     try {
       const dir = join(paths().state, sub);
       for (const f of readdirSync(dir)) {
-        const p = join(dir, f);
-        if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        try {
+          const p = join(dir, f);
+          if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        } catch {}
       }
     } catch {}
   }
@@ -151,7 +269,9 @@ function firstUse(input, rule, shadow) {
 // permission checks, which see the conversation (an approval given in chat, say), so there an ask
 // steps aside: no decision, its message as a warning. bypassPermissions/dontAsk never prompt and
 // have no such check, so there an ask becomes a deny, as it does in a mode this list doesn't know.
-// With no mode in the input at all, the ask stands.
+// With no mode in the input at all, the ask stands. An ask rule with `person: true` is for the person
+// alone, so in auto mode it is refused too: a public post under someone's name must not depend on a
+// classifier reading the conversation.
 const ATTENDED = new Set(['default', 'acceptEdits', 'plan']);
 const unattended = (mode) => typeof mode === 'string' && mode !== '' && mode !== 'auto' && !ATTENDED.has(mode);
 
@@ -169,8 +289,9 @@ async function pre(input) {
   const ctx = makeContext({ tool, input: input.tool_input || {}, cwd: input.cwd, session: input.session_id, agentId: input.agent_id, agentType: input.agent_type });
   const res = evaluate(ctx, rules);
   const mode = input.permission_mode;
-  const noPerson = res.decision === 'ask' && unattended(mode);
-  const stepAside = res.decision === 'ask' && mode === 'auto';
+  const forPerson = res.decision === 'ask' && (mode === 'auto' || unattended(mode)) ? res.hits.find((h) => !h.shadow && h.action === 'ask' && h.rule.person === true) : undefined;
+  const noPerson = res.decision === 'ask' && (Boolean(forPerson) || unattended(mode));
+  const stepAside = res.decision === 'ask' && mode === 'auto' && !forPerson;
   // What a hit keeps of the input: a shell call's command (ctx.command is null on any other tool),
   // the file path of a file-write call or for a rule that matches on it, and the fields the
   // rule's match names. Nothing else: another tool's input can hold anything.
@@ -187,7 +308,12 @@ async function pre(input) {
   // no command to reshape and no file to edit.
   const shell = SHELLS.has(tool);
   const exact = shell || WRITERS.has(tool) ? 'the exact change (the full command, or the file and the edit)' : 'the exact call (the tool and its input)';
-  if (noPerson) {
+  if (forPerson?.forPerson) {
+    // The rule builds the command from what it matched; the session's own text never goes to the person.
+    const { PERSON_DENY } = await import('../lib/share.mjs');
+    hso.permissionDecision = 'deny';
+    hso.permissionDecisionReason = `antibody [${forPerson.rule.id}] ${forPerson.message} ${PERSON_DENY(forPerson.forPerson)}`;
+  } else if (noPerson) {
     hso.permissionDecision = 'deny';
     hso.permissionDecisionReason =
       `antibody ${res.reason} This session runs in "${mode}" permission mode, where Claude Code settles an ask without showing it to a person, so antibody refuses it instead. ` +
@@ -199,17 +325,17 @@ async function pre(input) {
     hso.permissionDecisionReason =
       `antibody ${res.reason}` +
       (res.decision === 'deny'
-        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
+        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${cliFor(tool)} note "<why the rule is wrong>"`
         : '');
   }
   // Only a shell command is rewritten: no other tool's input is ever changed.
   const rewritten = shell && res.command && hso.permissionDecision !== 'deny';
   if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
-  const notes = [...res.notes];
-  if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
-  if (notes.length) hso.additionalContext = notes.join('\n');
+  const told = [...(rewritten ? res.rewrites : []), ...res.notes];
+  if (told.length) hso.additionalContext = told.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
-  tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
+  // `rewrite` only when a rewrite said something: T6 counts these, and a quiet one says nothing.
+  tell(input, hso.permissionDecision || (rewritten && res.rewrites.length ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
   // Hints come last, when everything above is settled, so a hint can never cost a refusal, an ask or
   // a rewrite. A refused call carries none and marks none: its text might not be shown, and the hint
   // would be spent. It comes with the agent's next matching call. A shadow hint is only logged, once
@@ -225,14 +351,16 @@ async function pre(input) {
     // it is and which rule sent it: with no lead-in it reads as part of the tool's own result.
     const hint = tell(input, 'hint', given.map((h) => `antibody hint [${h.rule.id}]: ${h.message}`).join('\n'), { rules: given.map((h) => h.rule.id) });
     if (hint) hso.additionalContext = [hso.additionalContext, hint].filter(Boolean).join('\n');
-  } catch {}
+  } catch (e) {
+    await crashed(e);
+  }
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });
 }
 
-function remember(input, ev, known) {
+function remember(input, ev, known, auto) {
   // Watch the next few calls in this session for the one that worked. ev is the redacted copy. A
   // watch that can't be written costs the recovery prompt, never what the failure hands back.
-  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, left: config().recoveryWindow })); } catch {}
+  try { writeFileSync(stateFile('sessions', `${who(input)}.json`), JSON.stringify({ event: ev.id, ts: Date.now(), tool: ev.tool, command: ev.command, signature: ev.signature, known, auto, left: config().recoveryWindow })); } catch {}
 }
 
 const isNote = (line) => line.includes('"kind":"note"');
@@ -240,6 +368,9 @@ const answered = (ids) => {
   const notes = notesByTarget(readEvents({ keep: (l) => isNote(l) || (l.includes('"kind":"recovery"') && ids.some((id) => l.includes(id))) }));
   return ids.some((id) => notes.has(id));
 };
+
+// commandHead() falls back to the tool's name when no stage names a command (`FOO=1`, a comment).
+const named = (tool, command) => SHELLS.has(tool) && typeof command === 'string' && commandHead(tool, command) !== tool;
 
 const ANSWER_TYPES = 'If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
 const oneLine = (s, n = 120) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
@@ -255,11 +386,21 @@ function failure(input) {
   // The person pressed stop: a long-running shell call that gets stopped is usually a stall. It still
   // goes through recall, so an issue with when.kind "interrupt" hands back its fix.
   const interrupt = Boolean(input.is_interrupt);
-  const kind = interrupt ? 'interrupt' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
-  const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text) });
+  // A runner that reported findings, or a probe of a path that isn't there: logged in full (issues
+  // and the review still see it), asked about nowhere. A note can still reclassify it. A runner whose
+  // findings say a test "timed out" ran to its summary, so it is no call that timed out.
+  const cls = interrupt ? null : autoClass(tool, command, text);
+  const kind = interrupt ? 'interrupt' : cls === 'test' ? 'failure' : /\b(timed out|timeout)\b/i.test(text) && SHELLS.has(tool) ? 'timeout' : isNoise(tool, command, text) ? 'noise' : 'failure';
+  const auto = kind === 'failure' ? cls || undefined : undefined;
+  const ev = log(input, interrupt ? { kind, ...base, signature: signature(tool, command, 'interrupted') } : { kind, ...base, error: text, signature: signature(tool, command, text), auto });
   if (kind === 'noise') return;
   const hits = findMatches(ev);
-  if (!interrupt) remember(input, ev, hits.length > 0);
+  // A recovery is a later shell call that runs the same command, so only a shell call with a command
+  // name is watched. The watch is one per agent: a failed Read armed it with no command, ended the
+  // watch on an earlier shell failure, and a later `FOO=1` read as its fix (#47). The after-call hook
+  // doesn't run on Read, Grep or Glob, so they get no recovery (decided on #47).
+  if (!interrupt && named(tool, command)) remember(input, ev, hits.length > 0, auto);
+  if (auto && !hits.length) return;
   const lines = [];
   for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${i.fix || 'no fix recorded yet; see the issue file.'}`);
   // A path that isn't there: no rule can stop a wrong guess, so the tracked files or folders of that
@@ -270,8 +411,8 @@ function failure(input) {
   if (found.length) lines.push(`Tracked files with that name: ${found.join(', ')}`);
   lines.push(
     hits.length
-      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${CLI} note ${ev.id} "<what did work>"`
-      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${CLI} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
+      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${cliFor(tool)} note ${ev.id} "<what did work>"`
+      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${cliFor(tool)} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
   );
   if (kind === 'timeout') lines.unshift('This call timed out. If it was waiting for input (a command with no file operand reads stdin), name the file or add `< /dev/null`.');
   out({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: tell(input, hits.length ? 'recall' : 'failure', lines.join('\n'), { about: ev.id, suggested: found.length || undefined }) } });
@@ -349,26 +490,32 @@ async function post(input) {
     const started = startedAt(input);
     const ranMs = started ? Date.now() - started : null;
     if (ranMs && ranMs > config().slowMs && !ti.run_in_background) log(input, { kind: 'slow', cwd: input.cwd, tool, command: ti.command, ranMs, signature: signature(tool, ti.command, 'slow') });
-    if (ti.run_in_background) {
-      const resp = typeof input.tool_response === 'string' ? input.tool_response : JSON.stringify(input.tool_response ?? '');
-      const id = resp.match(BG_ID)?.[1];
-      if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
-    }
+    // A task in the background: one Claude asked for, or a call Claude Code moved there (it ran past
+    // its timeout, or the person sent it there), whose result carries the task's id with no
+    // run_in_background. Until 2026-12, only the first kind was recorded, so a stop of the second
+    // logged no command, though it held most of the real hangs. Only the structured field is read
+    // for a moved call: any command's output can say "ID: x".
+    const r = input.tool_response;
+    const bgId = r && typeof r === 'object' && typeof r.backgroundTaskId === 'string' ? r.backgroundTaskId : null;
+    const id = bgId || (ti.run_in_background ? (typeof r === 'string' ? r : JSON.stringify(r ?? '')).match(BG_ID)?.[1] : null);
+    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', tool, command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
       const head = (c) => commandHead(tool, c).split(' ')[0];
       // m.command was redacted when saved; compare like with like.
       const now = redact(ti.command);
-      if (head(now) === head(m.command) && now !== m.command) {
+      // A watch written before only named shell calls armed one may hold no command.
+      if (named(tool, now) && named(tool, m.command) && head(now) === head(m.command) && now !== m.command) {
         log(input, { kind: 'recovery', cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
         // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.
-        if (!m.known && !answered([m.event])) {
+        // A failure classed as test or intended was never asked about, so neither is its fix.
+        if (!m.known && !m.auto && !answered([m.event])) {
           context.push(tell(
             input,
             'recovery',
-            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${CLI} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
+            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${cliFor(tool)} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
             { about: m.event },
           ));
         }
@@ -381,12 +528,16 @@ async function post(input) {
     const bgf = id ? join(paths().state, 'bg', `${safe(id)}.json`) : null;
     const bg = bgf ? readJson(bgf) : null;
     if (bgf) try { rmSync(bgf, { force: true }); } catch {}
-    const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, signature: signature('Bash', bg?.command, 'stall') });
-    context.push(tell(
+    // Stopping a task Claude started in the background on purpose was answered `intended` 78 times in
+    // 81 up to 2026-12-06, long or short, so it is logged as that and asks nothing. A record from
+    // before `how` existed was always one of these. A task moved there, or one with no record, asks.
+    const asked = bg && (bg.how || 'asked') === 'asked';
+    const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, how: bg?.how, signature: signature('Bash', bg?.command, 'stall'), auto: asked ? 'intended' : undefined });
+    if (!asked) context.push(tell(
       input,
       'stall',
       `antibody logged this stop as a possible stall (event ${ev.id}${bg ? `: \`${String(bg.command).slice(0, 120)}\`` : ''}). ` +
-        `If the task hung or misbehaved, record why in one line: ${CLI} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${CLI} note ${ev.id} --type intended "<why you stopped it>"`,
+        `If the task hung or misbehaved, record why in one line: ${cliFor(bg?.tool)} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${cliFor(bg?.tool)} note ${ev.id} --type intended "<why you stopped it>"`,
       { about: ev.id },
     ));
   }
@@ -398,7 +549,9 @@ async function post(input) {
       const mod = await import(pathToFileURL(f).href);
       const msg = await mod.default?.(input);
       if (msg) context.push(tell(input, 'pack', msg, { pack: name }));
-    } catch {}
+    } catch (e) {
+      await crashed(e);
+    }
   }
   if (context.length) out({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context.join('\n') } });
 }
@@ -420,14 +573,19 @@ function stop(input) {
   const shown = new Set(s.shown || []);
   let issues;
   const known = (e) => findMatches(e, (issues ??= listIssues({ archived: true }))).length > 0;
-  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
+  // A failure a later call recovered from was asked about then, by the recovery prompt; one forced turn
+  // more for it is the cost item 8 of #30 cut. Only a failure nobody has asked about blocks.
+  const recovered = new Set(evs.filter((e) => e.kind === 'recovery').map((e) => e.after));
+  const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && !e.auto && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !recovered.has(e.id) && !known(e));
   writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
   if (!open.length) return;
-  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 100)}\`\n  ${CLI} note ${e.id} "<the fix>"`);
+  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 80)}\``);
   if (open.length > STOP_LIST) lines.push(`- and ${open.length - STOP_LIST} more (antibody report lists them)`);
+  // One PowerShell call in the list and the full form, which works in either shell, is the safe one.
+  const cli = cliFor(open.some((e) => e.tool === 'PowerShell') ? 'PowerShell' : 'Bash');
   const reason =
-    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet. Answer each in one line before you finish: the fix, or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected).\n` +
-    `${lines.join('\n')}\nantibody asks once: it won't stop you again for these.`;
+    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet:\n` +
+    `${lines.join('\n')}\nAnswer each in one line before you finish: ${cli} note <id> "<the fix>", or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected). antibody asks once.`;
   // A Stop block forces one more turn, so each one is logged with the events it asked about.
   out({ decision: 'block', reason: tell(input, 'stop', reason, { events: open.map((e) => e.id) }) });
 }
@@ -454,7 +612,7 @@ function reviewNotice(now = Date.now()) {
 // a review that's overdue. The update check itself
 // runs in its own process, at most once a day, so a slow network never holds up the session; what it
 // finds shows at the next start.
-function sessionStart(input) {
+async function sessionStart(input) {
   // After a compaction or a clear, Claude Code loads CLAUDE.md again but not what a hook said earlier,
   // so the session's hints must come again: its own markers go (a subagent's context is not the one
   // that changed, so its markers stay). Nothing else happens at such a start.
@@ -462,23 +620,53 @@ function sessionStart(input) {
     if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', safe(input.session_id)), { recursive: true, force: true }); } catch {}
     return;
   }
-  const msgs = [whatsNew()];
+  // Each notice is a part, named, so `antibody friction` can count a part's characters out of the one
+  // `said` event that carries them all.
+  const parts = [['whats-new', whatsNew()]];
   if (checkEnabled()) {
     if (due()) spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'update-check', '--quiet'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    msgs.push(notice());
+    parts.push(['update', notice()]);
   }
-  msgs.push(reviewNotice());
+  parts.push(['review', reviewNotice()]);
+  // Field reports: the one opt-in question, then the weekly ask for those who said yes. Both are
+  // decided before this start is logged, from a session's own start only: not a resume, never in a
+  // subagent, and never in the data folder, where the scheduled review runs and nobody reads them.
+  // A failure here costs the notice, never the others.
+  const setUp = existsSync(paths().home);
+  const review = typeof input.cwd === 'string' && inside(input.cwd, paths().home);
+  if (setUp && input.source === 'startup' && !input.agent_id && !review && isRealTraffic(input)) {
+    try {
+      const { question, weeklyAsk } = await import('../lib/share.mjs');
+      parts.push(['share-question', question()], ['share-ask', weeklyAsk()]);
+    } catch (e) {
+      await crashed(e);
+    }
+  }
   // Every session start is logged, so rates can be counted per session and not only per session that
   // had a failure. It comes after the notices, which tell a fresh install from an older one by
   // whether the log exists yet, and an install that was never set up logs nothing.
-  const setUp = existsSync(paths().home);
   // `learned` is how many characters of learned.md this session starts with.
   if (setUp && isRealTraffic(input)) log(input, { kind: 'session', cwd: input.cwd, source: input.source, learned: learnedText().length });
-  const text = msgs.filter(Boolean).join('\n');
+  const shown = parts.filter(([, t]) => t);
+  const text = shown.map(([, t]) => t).join('\n');
+  if (!text) return;
+  const has = (what) => shown.some(([w]) => w === what);
+  const how = [
+    has('share-question') ? 'Pass the field report question on word for word at the end of your first reply, and anything else in one line.' : 'Pass it on in one line at the end of your first reply.',
+    'Run the update, the review or `antibody whats-new --seen` only when the person asks; --seen only after they say the step is done.',
+  ];
+  if (has('share-question') || has('share-ask')) {
+    const { ASK_HOW, QUESTION_HOW } = await import('../lib/share.mjs');
+    if (has('share-question')) how.push(QUESTION_HOW);
+    if (has('share-ask')) how.push(ASK_HOW);
+  }
+  const instructions = how.join(' ');
+  // What the session is told to do with the notices is said too, so it is counted as one more part.
+  const counted = { chars: text.length + instructions.length, parts: { ...Object.fromEntries(shown.map(([w, t]) => [w, t.length])), instructions: instructions.length } };
   // The CLI shows systemMessage, but the desktop app doesn't, so Claude gets the text too and passes it on.
-  if (text) out({
-    systemMessage: setUp ? tell(input, 'session-start', text) : text,
-    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\nPass it on in one line at the end of your first reply. Run the update, the review or \`antibody whats-new --seen\` only when the person asks; --seen only after they say the step is done.` },
+  out({
+    systemMessage: setUp ? tell(input, 'session-start', text, counted) : text,
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\n${instructions}` },
   });
 }
 
@@ -490,13 +678,13 @@ function agentStart(input) {
 }
 
 try {
-  if (event === 'SessionStart') sessionStart(input);
+  if (event === 'SessionStart') await sessionStart(input);
   else if (event === 'SubagentStart') agentStart(input);
   else if (event === 'PreToolUse') await pre(input);
   else if (event === 'PostToolUseFailure') failure(input);
   else if (event === 'PostToolUse') await post(input);
   else if (event === 'Stop' || event === 'SubagentStop') stop(input);
-} catch {
-  // never let antibody break a session
+} catch (e) {
+  await crashed(e);
 }
 process.exit(0);
