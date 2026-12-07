@@ -148,6 +148,27 @@ test('issue archive: clears the matcher, --project retires its rules', () => {
   h.done();
 });
 
+test('an archived issue that fails again is known to the report, listed RECURRING, and moved back by archive', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const dir = join(h.env.ANTIBODY_HOME, 'issues');
+  mkdirSync(dir, { recursive: true });
+  const fixedAt = new Date(Date.now() - 30 * 864e5).toISOString();
+  writeFileSync(join(dir, 'AB-0001.md'), '---\n' + JSON.stringify({ id: 'AB-0001', title: 'get takes keys positionally', when: { tool: 'Bash', command: 'jira\\s+get\\b.*--id' }, fix: 'Keys are positional.', fixedAt }) + '\n---\n\nbody\n');
+  assert.match(cli(h.env, 'archive').out, /archived 1 /);
+  assert.ok(existsSync(join(dir, 'archive', 'AB-0001.md')));
+  const failed = hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'twg jira get --id MED-1' }), error: 'Exit code 2\nunknown flag --id' });
+  assert.match(failed.additionalContext, /Known issue AB-0001/, 'the control: the hook hands back the archived issue\'s fix');
+  const report = cli(h.env, 'report', '--days', '7').out;
+  assert.match(report, /## Not covered by any issue \(0 events\)/, report);
+  assert.match(report, /^- RECURRING AB-0001 get takes keys positionally \(1x this period, archived\): the fix did not hold; strengthen it$/m);
+  const moved = cli(h.env, 'archive');
+  assert.match(moved.out, /moved 1 back out of the archive/);
+  assert.ok(existsSync(join(dir, 'AB-0001.md')) && !existsSync(join(dir, 'archive', 'AB-0001.md')));
+  assert.match(cli(h.env, 'report', '--days', '7').out, /^- RECURRING AB-0001 get takes keys positionally \(1x this period\)/m, 'active again');
+  h.done();
+});
+
 test('rules: add starts in shadow, promote runs the cases, report shows hits', () => {
   const h = tempHome();
   cli(h.env, 'init');
