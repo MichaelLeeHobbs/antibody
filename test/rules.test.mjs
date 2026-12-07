@@ -237,6 +237,9 @@ test('vet: an unknown action, match key or scope key and a rewrite on a non-shel
   one({ ...base, action: 'rewrite' }, /"rewrite".*Grep/);
   one({ id: 'v', tools: ['Bash', 'mcp__*'], action: 'rewrite', match: { name: 'x' } }, /"rewrite".*mcp__\*/);
   one({ ...base, match: { input: 'path' } }, /"input"/);
+  one({ id: 'v', match: { name: 'x' }, message: 'm', quiet: true }, /"quiet".*only on action "rewrite"/);
+  one({ id: 'v', action: 'rewrite', match: { name: 'x' }, rewrite: { dropFlag: '-f' }, quiet: 'yes' }, /"quiet" takes true or false/);
+  assert.deepEqual(vet({ id: 'v', action: 'rewrite', match: { name: 'x' }, rewrite: { dropFlag: '-f' }, quiet: true }), []);
   // The lists are the whole of what is accepted.
   // (With a message, which a hint has to have: test/hints.test.mjs covers the hint that lacks one.)
   for (const a of ACTIONS) assert.deepEqual(vet({ id: 'v', action: a, match: { name: 'x' }, message: 'm' }), [], a);
@@ -358,7 +361,7 @@ test('only a shell tool has a command: on any other tool a command field is an i
     assert.equal(decides(r, bash('twg get x --json')), r.action, r.id);
     assert.equal(decides(r, on('PowerShell', { command: 'twg get x --json' })), r.action, r.id);
   }
-  const untouched = { decision: null, reason: null, command: null, notes: [], hits: [] };
+  const untouched = { decision: null, reason: null, command: null, rewrites: [], notes: [], hits: [] };
   assert.deepEqual(evaluate(mcp('twg get x --json'), [rewrite]), untouched);
   assert.deepEqual(evaluate(mcp('twg get x --json'), [{ ...rewrite, state: 'shadow' }]), untouched, 'a shadow rewrite reports nothing it could not do');
   assert.equal(evaluate(bash('twg get x --json'), [rewrite]).command, 'twg get x');
@@ -495,4 +498,25 @@ test('rule add refuses a rule with a lint finding; every pack rule is lint-clean
   const { rules } = await loadRules({ packs: ['core', 'git-bash-windows', 'protect-settings'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: {} });
   assert.deepEqual(rules.flatMap((x) => lint(x).map((m) => `${x.id}: ${m.message}`)), []);
   h.done();
+});
+
+test('a rule file written by hand is checked as rule add checks it: antibody test fails it, doctor warns', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  mkdirSync(join(t.env.ANTIBODY_HOME, 'rules'), { recursive: true });
+  writeFileSync(join(t.env.ANTIBODY_HOME, 'rules', 'hand.json'), JSON.stringify([
+    { id: 'hand.typo', match: { nmae: '^rm$' }, message: 'm', cases: { fire: [{ command: 'rm -rf x' }], pass: [] } },
+    { id: 'hand.tools', tools: [], action: 'warn', message: 'm' },
+    { id: 'hand.ok', match: { name: '^rm$' }, message: 'm', cases: { fire: [{ command: 'rm x' }], pass: [{ command: 'ls' }] } },
+  ]));
+  const test = cli(t.env, 'test');
+  assert.equal(test.code, 1, test.out);
+  assert.match(test.out, /^FAIL  hand\.typo  unknown match key "nmae"/m);
+  assert.match(test.out, /^FAIL  hand\.tools  "tools" is empty/m);
+  assert.match(test.out, /^ok    hand\.ok /m);
+  assert.match(test.out, /, 2 failing$/m);
+  const doc = cli(t.env, 'doctor');
+  assert.equal(doc.code, 0, 'a rule as written is a warning in doctor, so the review that can fix it still runs');
+  assert.match(doc.out, /^WARN  rule hand\.typo in rules\/hand\.json: unknown match key "nmae"/m);
+  t.done();
 });
