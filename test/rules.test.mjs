@@ -237,6 +237,9 @@ test('vet: an unknown action, match key or scope key and a rewrite on a non-shel
   one({ ...base, action: 'rewrite' }, /"rewrite".*Grep/);
   one({ id: 'v', tools: ['Bash', 'mcp__*'], action: 'rewrite', match: { name: 'x' } }, /"rewrite".*mcp__\*/);
   one({ ...base, match: { input: 'path' } }, /"input"/);
+  one({ id: 'v', match: { name: 'x' }, message: 'm', quiet: true }, /"quiet".*only on action "rewrite"/);
+  one({ id: 'v', action: 'rewrite', match: { name: 'x' }, rewrite: { dropFlag: '-f' }, quiet: 'yes' }, /"quiet" takes true or false/);
+  assert.deepEqual(vet({ id: 'v', action: 'rewrite', match: { name: 'x' }, rewrite: { dropFlag: '-f' }, quiet: true }), []);
   // The lists are the whole of what is accepted.
   // (With a message, which a hint has to have: test/hints.test.mjs covers the hint that lacks one.)
   for (const a of ACTIONS) assert.deepEqual(vet({ id: 'v', action: a, match: { name: 'x' }, message: 'm' }), [], a);
@@ -358,7 +361,7 @@ test('only a shell tool has a command: on any other tool a command field is an i
     assert.equal(decides(r, bash('twg get x --json')), r.action, r.id);
     assert.equal(decides(r, on('PowerShell', { command: 'twg get x --json' })), r.action, r.id);
   }
-  const untouched = { decision: null, reason: null, command: null, notes: [], hits: [] };
+  const untouched = { decision: null, reason: null, command: null, rewrites: [], notes: [], hits: [] };
   assert.deepEqual(evaluate(mcp('twg get x --json'), [rewrite]), untouched);
   assert.deepEqual(evaluate(mcp('twg get x --json'), [{ ...rewrite, state: 'shadow' }]), untouched, 'a shadow rewrite reports nothing it could not do');
   assert.equal(evaluate(bash('twg get x --json'), [rewrite]).command, 'twg get x');
