@@ -184,7 +184,7 @@ try {
 const [
   { spawn },
   { createHash },
-  { append, autoClass, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead },
+  { append, autoClass, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead, commandWords, trim },
   { evaluate, loadRules, makeContext, namedInput, toolIndex },
   { findMatches, listIssues },
   { dialectFor, stages },
@@ -376,16 +376,15 @@ const answered = (ids) => {
 
 // commandHead() falls back to the tool's name when no stage names a command (`FOO=1`, a comment).
 const named = (tool, command) => SHELLS.has(tool) && typeof command === 'string' && commandHead(tool, command) !== tool;
-// Whether a later call reruns the failed one's command (#97). The heads are equal, or the shorter one,
-// of two words or more, starts the longer: a head stops at the first flag, so `git push origin x`
-// retried as `git push -u origin x` has the head `git push`. A one-word head (`git -C d log`, `node
-// --test`) would start every head of that command, so it matches only itself. Over the 728 recoveries
-// logged up to 2026-12-07, a looser match on two words added about three false recoveries for each
-// real one, and a false one also drops the failure from the Stop check; a missed one is asked there.
-function sameCommand(a, b) {
-  if (a === b) return true;
-  const [short, long] = a.length <= b.length ? [a.split(' '), b.split(' ')] : [b.split(' '), a.split(' ')];
-  return short.length >= 2 && short.every((w, i) => long[i] === w);
+// Whether a later call reruns the failed one's job (#97): their commandWords() are equal, or the
+// shorter, of two words or more, starts the longer (`git merge origin/main` retried as `git merge
+// --continue`). A bare command name would start every call of it, so it matches only itself. Over the
+// 728 recoveries logged up to 2026-12-07, matching the first two words instead added about three false
+// recoveries for each real one, and a false one also drops the failure from the Stop check, where a
+// missed one is still asked about.
+function sameJob(a, b) {
+  const [short, long] = a.length <= b.length ? [a, b] : [b, a];
+  return short.length > 0 && (short.length === long.length || short.length >= 2) && short.every((w, i) => long[i] === w);
 }
 
 const ANSWER_TYPES = 'If it was a test, lint or typecheck run doing its job, or expected, answer with --type test or --type intended instead.';
@@ -518,10 +517,10 @@ async function post(input) {
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
-      // m.command was redacted when saved; compare like with like.
-      const now = redact(ti.command);
+      // m.command was logged, so redacted and cut to length (trim); compare like with like.
+      const now = trim(ti.command);
       // A watch written before only named shell calls armed one may hold no command.
-      if (named(tool, now) && named(tool, m.command) && sameCommand(commandHead(tool, now), commandHead(tool, m.command)) && now !== m.command) {
+      if (named(tool, now) && named(tool, m.command) && sameJob(commandWords(tool, now), commandWords(tool, m.command)) && now !== m.command) {
         log(input, { kind: 'recovery', cwd: input.cwd, tool, command: ti.command, after: m.event, failed: m.command, signature: m.signature });
         rmSync(sf, { force: true });
         // The fix is in hand now, not at the failure (docs/design.md, "Notes"). A known issue's prompt already asked for a note only if its fix failed.

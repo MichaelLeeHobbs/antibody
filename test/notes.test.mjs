@@ -102,11 +102,22 @@ test('a recovery is a later run of the same command, not any call that shares it
   assert.equal(ok('git diff'), null);
   assert.equal(ok('git push origin main'), null, 'another branch is another push, and Stop still asks about the failure');
   assert.match(ok('git push --set-upstream origin no-such-branch').additionalContext, new RegExp(`that worked after event ${push} failed`), 'the same push with a flag added');
-  // A one-word head (a flag came first) starts every head of that command, so it matches only itself.
-  const node = idIn(fail(h.env, 'node --check a.mjs', 'Exit code 1\nSyntaxError: Unexpected token').additionalContext);
-  assert.equal(ok('node b.mjs'), null);
-  assert.match(ok('node --check --no-warnings a.mjs').additionalContext, new RegExp(`that worked after event ${node} failed`));
-  assert.deepEqual(recoveries(), [[push, 'git push --set-upstream origin no-such-branch'], [node, 'node --check --no-warnings a.mjs']]);
+  // Flags are skipped, not stopped at: a flag before the subcommand doesn't make every call one job.
+  const wt = idIn(fail(h.env, 'git -C wt push origin feat', 'Exit code 1\nerror: failed to push some refs').additionalContext);
+  assert.equal(ok('git -C wt log -1'), null);
+  assert.equal(ok('node --version'), null, 'a bare command name starts every call of it, so it matches only itself');
+  assert.match(ok('git -C wt push --force-with-lease origin feat').additionalContext, new RegExp(`that worked after event ${wt} failed`));
+  // A trailing guard is not the job, and a timeout's duration is a value.
+  const guarded = idIn(fail(h.env, 'pnpm test || exit 1', 'Exit code 1\nERR_PNPM_NO_SCRIPT Missing script: test').additionalContext);
+  assert.equal(ok('git status || exit 1'), null);
+  assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('PowerShell', { command: 'git log -1; if ($?) { "ok" }' }), tool_response: 'ok' }), null);
+  assert.match(ok('pnpm test --if-present || exit 1').additionalContext, new RegExp(`that worked after event ${guarded} failed`));
+  const slow = idIn(fail(h.env, 'timeout 60 node build.mjs', 'Exit code 124\nerror: killed').additionalContext);
+  assert.match(ok('timeout 300 node build.mjs').additionalContext, new RegExp(`that worked after event ${slow} failed`));
+  // A path counts by its last part, so the same tool on another file is another job.
+  fail(h.env, 'sed -n 1,5p src/a.ts', 'Exit code 2\nsed: can\'t read src/a.ts: No such file or directory');
+  assert.equal(ok('sed -n 1,5p lib/b.ts'), null);
+  assert.deepEqual(recoveries().map(([after]) => after), [push, wt, guarded, slow]);
   h.done();
 });
 
