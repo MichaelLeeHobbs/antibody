@@ -331,10 +331,10 @@ async function main() {
         if (i === 0) warn(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule${forBug ? '' : `; transcript: ${r.file}`}`);
         else say(`note  an earlier review run (${r.date}) ${what}`);
       });
-      const crash = crashes(readEvents({ since: days(7), keep: (l) => l.includes('"kind":"error"') }));
+      const crash = crashes(readEvents({ since: days(8), keep: (l) => l.includes('"kind":"error"') }), { days: 7 });
       if (crash.newest) {
         const c = crash.newest;
-        warn(`antibody's own hook crashed ${crash.distinct} way(s) on ${crash.days} of the last 7 days (each time it let the call through). Newest: ${[...new Set([c.name, c.message].filter(Boolean))].join(': ')}${c.frame ? ` (${c.frame})` : ''}. That's a bug in antibody, not in your work: /antibody:bug reports it (event ${c.id}).`);
+        warn(`antibody's own hook crashed ${crash.distinct} way(s) on ${crash.days} of the last 7 days (each time it let the call through). Newest: ${[...new Set([c.name, c.message || '(no message)'].filter(Boolean))].join(': ')}${c.frame ? ` (${c.frame})` : ''}. That's a bug in antibody, not in your work: /antibody:bug reports it (event ${c.id}).`);
       }
       const have = installedVersion();
       const u = readState();

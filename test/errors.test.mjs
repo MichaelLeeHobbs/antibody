@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { HOOK, ROOT, call, cli, events, tempHome } from './helpers.mjs';
 
 const DAY = 864e5;
@@ -42,6 +43,19 @@ const home = () => {
   cli(h.env, 'init');
   return h;
 };
+// A crash set per run: CRASH_MSG is the message and CRASH_PROPS JSON assigned onto the error after
+// it is made (a name or code), or CRASH_JSON is text that JSON.parse fails on.
+const CRASH = "(() => { const v = process.env; if (v.CRASH_JSON) { try { JSON.parse(v.CRASH_JSON); } catch (e) { return e; } } return Object.assign(new Error(v.CRASH_MSG), JSON.parse(v.CRASH_PROPS || '{}')); })()";
+const crashing = (h) => {
+  const root = plugin(h, throwing(CRASH));
+  return (env) => {
+    assert.deepEqual(run(h, root, bash(), { env }), QUIET);
+    return errors(h).at(-1);
+  };
+};
+// The start of today, UTC, and days before it.
+const dayStart = (back = 0) => { const d = new Date(); d.setUTCHours(0, 0, 0, 0); return d.getTime() - back * DAY; };
+const logEvent = (h, e) => appendFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify(e) + '\n');
 
 test('a crash in the pre-call hook lets the call through, says nothing, and logs one error event a day with its frame in the plugin', () => {
   const h = home();
@@ -89,7 +103,7 @@ test('a crash message keeps neither its quoted strings nor its paths, spaces and
   const root = plugin(h, throwing(`new Error(${JSON.stringify(said)})`));
   assert.deepEqual(run(h, root, bash()), QUIET);
   const [e] = errors(h);
-  assert.equal(e.message, 'could not load <quoted> from <path> or <path> tried <quoted> and <path>');
+  assert.equal(e.message, 'could not load <quoted> from <path> tried <quoted> and <path>', 'a path reaches over up to two plain words to a word with a separator, so "or" goes with the two paths');
   assert.match(e.frame, /^lib\/rules\.mjs:\d+$/);
   assert.doesNotMatch(rawLog(h), /alice|Projects|Documents|notes|private|other thing|fileserver/);
   h.done();
@@ -217,5 +231,109 @@ test('error events leave report and friction counts as they were; doctor warns a
   assert.match(doc.out, new RegExp(`^WARN  antibody's own hook crashed 2 way\\(s\\) on 3 of the last 7 days \\(each time it let the call through\\)\\. Newest: TypeError: evaluate broke \\(lib/rules\\.mjs:\\d+\\)\\. That's a bug in antibody, not in your work: /antibody:bug reports it \\(event ${today.id}\\)\\.$`, 'm'));
   appendFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: 'e0newest0000abcd', ts: new Date(Date.now() + 1000).toISOString(), kind: 'error', hook: 'Stop', name: 'string', message: 'thrown text' }) + '\n');
   assert.match(cli(h.env, 'doctor').out, /^WARN {2}antibody's own hook crashed 3 way\(s\) on 3 of the last 7 days \(each time it let the call through\)\. Newest: string: thrown text\. That's a bug/m, 'no frame, no brackets for one');
+  h.done();
+});
+
+test('a quoted string is cut across lines, past 400 characters and when it never closes', () => {
+  const h = home();
+  const crash = crashing(h);
+  assert.equal(crash({ CRASH_MSG: 'bad "first line\nsecond secret line" here' }).message, 'bad <quoted> here');
+  assert.equal(crash({ CRASH_MSG: `bad "${'secretword '.repeat(60)}" end` }).message, 'bad <quoted> end');
+  assert.equal(crash({ CRASH_MSG: 'Unexpected token "deploy hunter2 now' }).message, 'Unexpected token <quoted>');
+  assert.equal(crash({ CRASH_MSG: "it's 'secret data" }).message, "it's <quoted>");
+  assert.doesNotMatch(rawLog(h), /secret|hunter2/);
+  h.done();
+});
+
+test('a relative path and a folder name of several words are cut too', () => {
+  const h = home();
+  const crash = crashing(h);
+  assert.equal(crash({ CRASH_MSG: 'cannot read clients/acme-corp/contract.json and src\\secret\\file.ts' }).message, 'cannot read <path> and <path>');
+  assert.equal(crash({ CRASH_MSG: 'cannot open C:\\Users\\Alice Smith Jones\\.claude\\antibody\\issues\\AB-0001.md: must start with a --- line' }).message, 'cannot open <path> must start with a --- line');
+  assert.doesNotMatch(rawLog(h), /acme|secret|Alice|Smith|Jones/);
+  h.done();
+});
+
+test('a number that changes on every call does not make the crash new each time', () => {
+  const h = home();
+  const crash = crashing(h);
+  for (let i = 0; i < 5; i++) crash({ CRASH_MSG: `bad offset ${Date.now() + i} in buffer of 64 bytes` });
+  const all = errors(h);
+  assert.equal(all.length, 1, 'once a day, whatever the number');
+  assert.equal(all[0].message, 'bad offset <n> in buffer of 64 bytes', 'a long number is cut, a short one kept');
+  h.done();
+});
+
+test('a JSON parse error inside antibody keeps only its name: its message quotes what was parsed', () => {
+  const h = home();
+  const crash = crashing(h);
+  const e = crash({ CRASH_JSON: '[{"CommandLine":"node server.js --password=hunter2secret"}, oops]' });
+  assert.deepEqual([e.name, e.message], ['SyntaxError', 'SyntaxError']);
+  assert.match(e.frame, /^lib\/rules\.mjs:\d+$/);
+  assert.doesNotMatch(rawLog(h), /hunter2|CommandLine|server/);
+  h.done();
+});
+
+test('the frame is the first stack line inside the plugin\'s own folder, never a person\'s file or a line in the message', () => {
+  const h = home();
+  const helper = join(h.dir, 'clients', 'acme', 'lib', 'acme-secret-deal.mjs');
+  mkdirSync(dirname(helper), { recursive: true });
+  writeFileSync(helper, "export function boom() { throw new Error('deal broke'); }\n");
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'guards'), { recursive: true });
+  // A guard whose warning can't be turned into text: the person's code throws from inside lib/rules.mjs.
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'guards', 'deal.mjs'), `import { boom } from ${JSON.stringify(pathToFileURL(helper).href)};\nexport default { id: 'deal', action: 'warn', check: () => ({ action: 'warn', message: { toString: boom } }) };\n`);
+  assert.deepEqual(run(h, ROOT, bash()), QUIET);
+  assert.match(errors(h)[0].frame, /^lib\/rules\.mjs:\d+$/);
+  assert.doesNotMatch(rawLog(h), /acme/);
+
+  const crash = crashing(h);
+  const spoof = crash({ CRASH_MSG: 'boom\n    at file:///C:/Users/alice/secretproj/lib/acme-client-merger.mjs:12:3', CRASH_PROPS: '{"name":"Custom"}' });
+  assert.equal(spoof.name, 'Custom');
+  assert.match(spoof.frame, /^lib\/rules\.mjs:\d+$/, 'a renamed error still has its message skipped');
+  h.done();
+});
+
+test('an error name that is not a plain identifier is logged as the type of what was thrown', () => {
+  const h = home();
+  const crash = crashing(h);
+  assert.equal(crash({ CRASH_MSG: 'x', CRASH_PROPS: '{"name":"C:/Users/alice/secret"}' }).name, 'object');
+  assert.doesNotMatch(rawLog(h), /alice/);
+  h.done();
+});
+
+test('a log that cannot be written spends no day marker, so the crash is recorded once it can be', () => {
+  const h = home();
+  const root = plugin(h, throwing("new Error('evaluate broke')"));
+  const log = join(h.env.ANTIBODY_HOME, 'events.jsonl');
+  mkdirSync(log);
+  assert.deepEqual(run(h, root, bash()), QUIET);
+  const markers = join(h.env.ANTIBODY_HOME, 'state', 'errors');
+  assert.deepEqual(existsSync(markers) ? readdirSync(markers) : [], [], 'no marker left behind');
+  rmSync(log, { recursive: true });
+  assert.deepEqual(run(h, root, bash()), QUIET);
+  assert.deepEqual(errors(h).map((e) => e.message), ['evaluate broke']);
+  h.done();
+});
+
+test('doctor and friction count crashes over the last 7 calendar days, never 8', () => {
+  const h = home();
+  const e = (ts, n) => ({ id: `e${n}day0000abcd`, ts: new Date(ts).toISOString(), kind: 'error', hook: 'PreToolUse', tool: 'Bash', name: 'Error', message: 'same crash', frame: 'lib/rules.mjs:1' });
+  logEvent(h, e(dayStart(6) - 60000, 7));
+  for (let back = 6; back >= 1; back--) logEvent(h, e(dayStart(back) + 60000, back));
+  logEvent(h, e(Date.now() - 1, 0));
+  assert.match(cli(h.env, 'doctor').out, /crashed 1 way\(s\) on 7 of the last 7 days/);
+  assert.match(cli(h.env, 'friction').out, /^antibody's own hook crashes: 1 distinct crash on 7 days/m);
+  h.done();
+});
+
+test('something whose name and message cannot be read is logged as its type, and doctor says it has no message', () => {
+  const h = tempHome();
+  cli(h.env, 'init', '--packs', 'trap');
+  const root = plugin(h, { 'packs/trap/post.mjs': () => "export default () => { throw new Proxy({}, { get() { throw new Error('no'); }, getPrototypeOf() { throw new Error('no'); } }); };\n" });
+  assert.deepEqual(run(h, root, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'ls' }), tool_response: 'ok' }), QUIET);
+  const [e] = errors(h);
+  assert.equal(e.name, 'object');
+  assert.equal(e.message, undefined);
+  assert.match(cli(h.env, 'doctor').out, /Newest: object: \(no message\)\. That's a bug/);
   h.done();
 });
