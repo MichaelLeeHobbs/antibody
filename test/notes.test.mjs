@@ -197,7 +197,8 @@ test('the report shows the note rate, lists recovered-but-not-noted pairs, and l
   cli(h.env, 'note', red, 'test: a real failing test in the project');
   const meant = idIn(fail(h.env, 'test -f missing.txt', 'Exit code 1\nerror: missing').additionalContext);
   cli(h.env, 'note', meant, '--type', 'intended', 'checking it is gone');
-  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch s.ts', run_in_background: true }), tool_response: 'Command running in background with ID: bash_1' });
+  // Moved to the background by Claude Code, so its stop is asked about (one started there on purpose isn't).
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch s.ts' }), tool_response: { stdout: '', backgroundTaskId: 'bash_1', timedOutAfterMs: 120000 } });
   const st = events(h.env);
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_1' }), tool_response: 'stopped' });
   const stall = events(h.env).filter((e) => !st.some((x) => x.id === e.id)).find((e) => e.kind === 'stall');
