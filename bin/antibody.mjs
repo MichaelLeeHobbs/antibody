@@ -12,6 +12,7 @@ import { createIssue, listIssues, readIssue, sightings, status, writeIssue, find
 import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
+import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
@@ -96,6 +97,10 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   test                                  run every rule's own cases (exit 1 on any failure)
   snapshot                              copy local rules and guards aside, for replay --before
   replay [--before <snapshot>] [--days N]  re-run logged calls through the rules
+  replay --transcripts [--rule <id>] [--days N]
+                                        replay each deny, ask or rewrite rule (or one) over the
+                                        shell calls in the session transcripts, as if enforced:
+                                        how many of its hits ran fine, failed, or weren't judged
   report [--days N]                     the healer's numbers for the last N days (default 7)
   friction [--days N]                   what antibody itself cost sessions in the last N days (default
                                         7): messages, refusals, forced turns and notes per 100
@@ -676,6 +681,25 @@ async function main() {
     case 'replay': {
       const before = opt('--before');
       const n = Number(opt('--days', '30'));
+      if (flag('--transcripts')) {
+        // Every rule here, a pack rule too: a maintainer replays a pack rule before a release.
+        const only = opt('--rule');
+        const { rules } = await loadRules();
+        const pick = rules.filter((r) => (only ? r.id === only : judged(r) && r.state !== 'retired'));
+        if (only && !pick.length) fail(`No rule ${only}. antibody rules lists them.`);
+        const c = shellCalls({ days: n });
+        say(`transcripts, last ${n} days: ${c.files} files, ${c.calls.length} shell calls`);
+        for (const r of pick) {
+          const h = replayRule(r, c.calls);
+          const held = holdsBack(h, config().promote);
+          // A transcript keeps the command as Claude wrote it next to the result of what ran, so while a
+          // rewrite was enforced its hits show how the rewritten command did.
+          const rewritten = r.state === 'enforce' && r.action === 'rewrite';
+          say(`- ${r.id} [${r.state} ${r.action}] ${h.ok.length + h.failed.length + h.unjudged.length} hits: ${h.ok.length} ran fine, ${h.failed.length} failed, ${h.unjudged.length} not judged${rewritten ? ' (enforced: these ran as rewritten)' : held ? '  MOSTLY RAN FINE' : ''}`);
+          for (const k of h.ok.slice(-3)) say(`  ran fine: ${JSON.stringify(k.command).slice(0, 160)}`);
+        }
+        return;
+      }
       const events = readEvents({ since: days(n) }).filter(replayable);
       const seen = new Set();
       const uniq = events.filter((e) => (seen.has(callKey(e)) ? false : seen.add(callKey(e))));
@@ -956,17 +980,33 @@ function report(n, { rules, errors }) {
   p();
   p('## Rules');
   const acts = events.filter((e) => RULE_HITS.includes(e.kind));
+  const gate = config().promote;
+  // A shadow hit is never shown to a session, so no note disputes it and hit counts alone said
+  // nothing about whether the rule is right. A rule that would stop or change a call is replayed
+  // over the transcripts too; read only when there is such a rule, since it reads every session.
+  let corpus;
+  const transcripts = () => (corpus ??= shellCalls({ days: gate.replayDays }));
   for (const r of rules) {
     const ev = acts.filter((e) => e.rule === r.id);
     if (!ev.length && r.state !== 'shadow') continue;
     const sess = new Set(ev.map((e) => e.session_id)).size;
     const disputed = ev.flatMap((e) => notesOn(e.id)).filter(isFix);
     let line = `- ${r.id} [${r.state} ${r.action}] ${ev.length} hits in ${sess} sessions`;
+    const replayed = r.state === 'shadow' && judged(r) ? replayRule(r, transcripts().calls) : null;
+    const held = replayed && holdsBack(replayed, gate);
     if (r.state === 'shadow') {
-      const { minHits, minSessions } = config().promote;
-      line += ev.length >= minHits && sess >= minSessions && !disputed.length ? ' -> ready to promote (check the hits below are real)' : ` (promotion needs ${minHits} hits in ${minSessions} sessions, none disputed)`;
+      const counted = ev.length >= gate.minHits && sess >= gate.minSessions && !disputed.length;
+      line += counted && !held ? ' -> ready to promote (check the hits below are real)' : counted ? ' (held back: most of its calls in the transcripts ran fine)' : ` (promotion needs ${gate.minHits} hits in ${gate.minSessions} sessions, none disputed)`;
     }
     p(line);
+    if (replayed) {
+      const c = transcripts();
+      p(c.files
+        ? `  transcripts, last ${gate.replayDays} days: ${replayed.ok.length + replayed.failed.length + replayed.unjudged.length} of ${c.calls.length} shell calls hit: ${replayed.ok.length} ran fine, ${replayed.failed.length} failed, ${replayed.unjudged.length} refused or broke (not judged)${held === null ? `; too few judged to hold it back (needs ${gate.minHits})` : ''}`
+        : '  transcripts: none readable, so it is judged on its hit counts alone');
+      if (held) p(`  A rule about a convention (the call works but is wrong here) can't pass this; promote it by hand only if that is what it is.`);
+      for (const k of replayed.ok.slice(-3)) p(`  ran fine: ${JSON.stringify(k.command).slice(0, 160)}`);
+    }
     for (const d of disputed.slice(0, 3)) p(`  disputed: ${d.text}`);
     if (r.state === 'shadow') for (const e of ev.slice(-3)) p(`  hit: ${callText(e)}`);
   }
