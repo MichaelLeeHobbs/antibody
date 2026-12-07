@@ -9,10 +9,10 @@ antibody watches tool calls. It logs failures, stalls and blocks by itself. Befo
 
 ## When antibody speaks
 
-- **A call was blocked.** The message names the right form, so use it. Don't reshape the command to slip past the check. If the rule is wrong for this case, say so in one line with the note command from the message, then do the task another way.
+- **A call was blocked.** The message names the right form, so use it. Don't reshape the command, or the call on another tool, to slip past the check. If the rule is wrong for this case, say so in one line with the note command from the message, then do the task another way.
 - **antibody says a call is for the person, and leaves it to Claude Code's permission checks (auto mode).** Go ahead only if the person asked for it or approved it in this conversation; otherwise stop and ask them.
 - **A call was rewritten.** The context says what changed (for example `tail -5 a b` became `tail -n 5 a b`). The rewritten command is what ran.
-- **A tool result came with a hint.** A hint is something antibody learned about the tool or command you just used. It arrives with the result of your first such call, so apply it to the calls after that one. It comes once in a session or subagent, so keep it in mind: antibody won't repeat it.
+- **A tool result came with a hint.** The line starts `antibody hint [<rule id>]:`. A hint is something antibody learned about the tool or command you just used. It arrives with the result of your first such call, so apply it to the calls after that one. It comes once in a session or subagent, so keep it in mind: antibody won't repeat it.
 - **A failure came back with "Known issue AB-…".** Try that fix first. If it doesn't work, note what did.
 - **A failure came back with "Tracked files with that name: …".** The path you gave doesn't exist, and these are the tracked files or folders that do have that name. If one of them is what you meant, use it for the next call instead of searching.
 - **You stopped a task and antibody logged a possible stall.** If the task hung or misbehaved, note why it hung. If you stopped it on purpose, note it with `--type intended`.
