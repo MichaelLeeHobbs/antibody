@@ -122,7 +122,9 @@ export default [
     action: 'rewrite',
     message: 'An empty heredoc into /dev/null does nothing, so antibody dropped it; leave it out.',
     check(ctx) {
-      const m = ctx.command.match(EMPTY_DEVNULL);
+      // Only where the `cat` starts a stage the parser sees: the same text inside a heredoc body or
+      // a quoted string is data, and must reach its command unchanged.
+      const m = [...ctx.command.matchAll(new RegExp(EMPTY_DEVNULL.source, 'g'))].find((x) => ctx.stages.some((st) => st.name === 'cat' && st.start === x.index + x[0].indexOf('cat')));
       if (!m) return null;
       const join = m[1] === '' || m[1] === '\n' ? m[1] : '; ';
       const command = ctx.command.slice(0, m.index) + join + ctx.command.slice(m.index + m[0].length);
@@ -135,7 +137,8 @@ export default [
         { command: "cd src\ncat > /dev/null <<EOF\nEOF\nnode -e \"1\"", to: 'cd src\nnode -e "1"' },
         { command: "W=x; cd $W && cat > /dev/null <<'X'\nX\nls", to: 'W=x; cd $W ; ls' },
       ],
-      pass: ["cat > /dev/null <<'X'\nX", "cat > /dev/null <<'X'\nbody\nX\nls", "sort <<'X'\nb\na\nX", "cat > out.txt <<'X'\nX\nls"],
+      pass: ["cat > /dev/null <<'X'\nX", "cat > /dev/null <<'X'\nbody\nX\nls", "sort <<'X'\nb\na\nX", "cat > out.txt <<'X'\nX\nls",
+        "cat > f.sh <<'EOF'\necho a\ncat > /dev/null <<'X'\nX\necho b\nEOF", "git commit -m \"a\ncat > /dev/null <<'X'\nX\nb\"", "echo \\; cat > /dev/null <<'X'\nX\nls"],
     },
   },
   {

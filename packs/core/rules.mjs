@@ -260,12 +260,17 @@ export default [
         if (st.name !== 'cat' || st.words.length !== 1 || st.next || st.prev) continue;
         if (!st.redirects.length || st.redirects.some((r) => r.op.startsWith('<') || !(r.target === '/dev/null' || /^&?\d*$/.test(r.target)))) continue;
         if (!st.redirects.some((r) => r.op.startsWith('>') && r.target === '/dev/null' && (r.fd === '' || r.fd === '1'))) continue;
-        const before = ctx.command.slice(0, st.start);
+        let before = ctx.command.slice(0, st.start);
         if (before.trim() && !/(;|&&|\n)\s*$/.test(before)) continue;
+        // The only command of a loop, `if` or group body: dropping it leaves a syntax error.
+        if (/(\b(do|then|else)|[{(])\s*$/.test(before)) continue;
         const sep = ctx.command.slice(st.end).match(/^[ \t]*(;|&&|\n)\s*/);
         if (!sep) continue;
-        const command = before + ctx.command.slice(st.end + sep[0].length);
-        if (command.trim()) return { action: 'rewrite', message: this.message, command };
+        const rest = ctx.command.slice(st.end + sep[0].length);
+        if (!rest.trim() || /^(done|fi|esac|elif|else|[})])\b/.test(rest)) continue;
+        // `A && cat > /dev/null; B` ran B whatever A did, so it becomes `A; B`, not `A && B`.
+        if (/&&\s*$/.test(before) && sep[1] !== '&&') before = before.replace(/\s*&&\s*$/, sep[1] === ';' ? '; ' : '\n');
+        return { action: 'rewrite', message: this.message, command: before + rest };
       }
       return null;
     },
@@ -273,10 +278,13 @@ export default [
       fire: [
         { command: 'cat > /dev/null; grep -n foo a.ts', to: 'grep -n foo a.ts' },
         { command: 'cat > /dev/null && true', to: 'true' },
-        { command: 'cd src && cat > /dev/null; sed -n 1,5p a.ts', to: 'cd src && sed -n 1,5p a.ts' },
+        { command: 'cd src && cat > /dev/null; sed -n 1,5p a.ts', to: 'cd src; sed -n 1,5p a.ts' },
+        { command: 'cd src && cat > /dev/null && sed -n 1,5p a.ts', to: 'cd src && sed -n 1,5p a.ts' },
+        { command: 'false && cat > /dev/null\nls', to: 'false\nls' },
         { command: 'S=x; cat >> /dev/null 2>&1; ls "$S"', to: 'S=x; ls "$S"' },
       ],
-      pass: ['cat > /dev/null', 'cat > /dev/null || true', 'cat > /dev/null | grep x', 'cat a.txt > /dev/null; ls', 'cat > out.txt; ls', 'cat < f > /dev/null; ls', "cat > /dev/null <<'X'\nX\nls", 'echo x | cat > /dev/null; ls'],
+      pass: ['cat > /dev/null', 'cat > /dev/null || true', 'cat > /dev/null | grep x', 'cat a.txt > /dev/null; ls', 'cat > out.txt; ls', 'cat < f > /dev/null; ls', "cat > /dev/null <<'X'\nX\nls", 'echo x | cat > /dev/null; ls',
+        'for f in a b\ndo\ncat > /dev/null\ndone', 'if true; then\ncat > /dev/null\nfi', '{ cat > /dev/null; }'],
     },
   },
   {

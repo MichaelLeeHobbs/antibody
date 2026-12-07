@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { format, measure } from '../lib/friction.mjs';
-import { loadRules } from '../lib/rules.mjs';
+import { loadRules, verdictOf } from '../lib/rules.mjs';
 
 const DAY = 864e5;
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -67,9 +67,11 @@ test('G1: each shape of logged stdin-hang refusal is still refused, or rewritten
   const m = measure(log, { rules, days: 7, now: NOW });
   assert.deepEqual(m.g1, { refused: shapes.length, of: shapes.length });
   // The ritual alone, or before a command that would hang anyway, is still refused.
-  const { verdictOf } = await import('../lib/rules.mjs');
   assert.deepEqual(log.map((e) => verdictOf(e, rules)), ['rewrite:core.stdin-ritual', 'rewrite:core.stdin-ritual', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang']);
   assert.match(format(m), /G1 logged stdin-hang refusals still refused, or rewritten to a form that reads no stdin: 6 of 6/);
+  // With core.stdin-hang in shadow nothing checks the rewritten command, so a rewrite doesn't count.
+  const { rules: shadowed } = await loadRules({ packs: ['core', 'git-bash-windows'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: { 'core.stdin-hang': 'shadow' } });
+  assert.deepEqual(measure(log, { rules: shadowed, days: 7, now: NOW }).g1, { refused: 0, of: shapes.length });
 });
 
 test('friction: every number comes out of the event log as the hill-climb defines it', () => {
