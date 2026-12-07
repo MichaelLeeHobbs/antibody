@@ -7,6 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
 import { friction } from '../lib/friction.mjs';
+import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
@@ -127,8 +128,8 @@ function saveRuleState(id, state) {
   return 'config.json ruleState';
 }
 
-// The event kinds a rule logs when it acts.
-const RULE_HITS = ['block', 'ask', 'warn', 'rewrite', 'shadow'];
+// The event kinds a rule logs when it acts. A hint acts once per agent, so its hits are deliveries.
+const RULE_HITS = ['block', 'ask', 'warn', 'rewrite', 'hint', 'shadow'];
 
 // replay: the logged calls the rules can judge again. A shell call needs its command. Any other
 // tool's call needs what the log kept of it: its input (a failure), its file, or being a rule hit,
@@ -850,7 +851,8 @@ function report(n, { rules, errors }) {
   // antibody's own bookkeeping (session starts, what it said) is `friction`'s to count, not the review's.
   const work = (e) => !BOOKKEEPING.has(e.kind);
   const events = readEvents({ since }).filter(work);
-  const all90 = readEvents({ since: days(90) }).filter(work);
+  const log90 = readEvents({ since: days(90) });
+  const all90 = log90.filter(work);
   const issues = listIssues();
   const out = [];
   const p = (s = '') => out.push(s);
@@ -949,7 +951,16 @@ function report(n, { rules, errors }) {
     }
     p(line);
     for (const d of disputed.slice(0, 3)) p(`  disputed: ${d.text}`);
-    if (r.state === 'shadow') for (const e of ev.slice(-3)) p(`  hit: ${JSON.stringify(e.command).slice(0, 160)}`);
+    if (r.state === 'shadow') for (const e of ev.slice(-3)) p(`  hit: ${callText(e)}`);
+  }
+
+  // Session starts are bookkeeping, but the rates here are per session, so this reads the whole log.
+  const hints = judgeHints(log90, { rules, issues: everyIssue, days: n });
+  if (hints.length) {
+    p();
+    p('## Hints');
+    p('A hint informs the calls after the one it arrives with. ROSE marks an issue whose failures went up by at least 3, and by more than half per 100 sessions, after its hint was promoted.');
+    p(formatHints(hints));
   }
 
   p();

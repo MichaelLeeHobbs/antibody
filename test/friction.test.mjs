@@ -100,6 +100,29 @@ test('friction: a log from before the bookkeeping says what it cannot measure, a
   assert.match(text, /WORSE AB-0001 \(fixed 2026-12-01\): 400 -> 1,100/);
 });
 
+test('friction: a hint in every session does not make a fix read better in G3', () => {
+  // 100 sessions on each side of the fix. 20 of them hit a failure, and 10 of those failures are the issue's.
+  const side = (ago, tag) => Array.from({ length: 100 }, (_, k) => {
+    const session_id = `${tag}${k}`;
+    const failed = k < 10 ? 'tool --id 1' : k < 20 ? 'curl x' : null;
+    return [ev('session', ago, { session_id }), ...(failed ? [ev('failure', ago, { tool: 'Bash', command: failed, session_id })] : [])];
+  }).flat();
+  const log = [...side(6, 'b'), ...side(2, 'a')];
+  const g3 = (events) => {
+    const rows = measure([...events].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)), { issues: [issue], days: 7, now: NOW }).g3;
+    return [rows[0].before, rows[0].after];
+  };
+  const fifty = { n: 10, sessions: 20, per100: 50 };
+  assert.deepEqual(g3(log), [fifty, fifty]);
+
+  // One hint in every session after the fix: delivered in half of them, a shadow hint's one match in the rest.
+  const hints = Array.from({ length: 100 }, (_, k) => ev(k % 2 ? 'hint' : 'shadow', 2, { tool: 'Bash', command: 'tool 1', rule: 'tool.keys', action: 'hint', session_id: `a${k}` }));
+  assert.deepEqual(g3([...log, ...hints]), [fifty, fifty], 'a session that only got a hint did not hit an event');
+  // Another rule's shadow hit still makes its session one that hit an event, as it always did.
+  const denied = ev('shadow', 2, { tool: 'Bash', command: 'tool 1', rule: 't.bad', action: 'deny', session_id: 'a99' });
+  assert.deepEqual(g3([...log, ...hints, denied])[1], { n: 10, sessions: 21, per100: 1000 / 21 });
+});
+
 test('the hook logs what it says, who it said it to, and every session start', () => {
   const h = tempHome();
   cli(h.env, 'init', '--packs', 'git-bash-windows');

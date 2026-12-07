@@ -1,6 +1,7 @@
 // Test helpers: every test gets its own throwaway data folder, so nothing touches a real install.
+import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,3 +38,13 @@ export function events(env, { all = false } = {}) {
 
 let n = 0;
 export const call = (tool, tool_input, extra = {}) => ({ session_id: 'test-session', cwd: '/repo', tool_name: tool, tool_use_id: `tu${++n}`, tool_input, ...extra });
+export const pre = (h, tool, input, extra) => hook(h.env, { hook_event_name: 'PreToolUse', ...call(tool, input, extra) });
+
+// Add a local rule the way a person or the review does: `rule add` (shadow), then `rule promote`.
+export function addRule(h, rule, { promote = true } = {}) {
+  const f = join(h.dir, `${rule.id}.json`);
+  writeFileSync(f, JSON.stringify(rule));
+  const add = cli(h.env, 'rule', 'add', f);
+  assert.equal(add.code, 0, add.err);
+  if (promote) assert.match(cli(h.env, 'rule', 'promote', rule.id).out, /shadow -> enforce/);
+}

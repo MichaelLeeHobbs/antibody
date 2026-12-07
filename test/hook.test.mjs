@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
+import { ROOT, addRule, call, cli, events, hook, pre, tempHome } from './helpers.mjs';
 
 test('PreToolUse: deny, ask, rewrite and allow', () => {
   const h = tempHome();
@@ -242,16 +242,7 @@ test('rotate moves old events out and keeps the recent ones', () => {
   h.done();
 });
 
-const pre = (h, tool, input, extra) => hook(h.env, { hook_event_name: 'PreToolUse', ...call(tool, input, extra) });
 const rawLog = (h) => readFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), 'utf8');
-// Add local rules the way a person or the review does: `rule add` (shadow), then `rule promote`.
-function addRule(h, rule, { promote = true } = {}) {
-  const f = join(h.dir, `${rule.id}.json`);
-  writeFileSync(f, JSON.stringify(rule));
-  const add = cli(h.env, 'rule', 'add', f);
-  assert.equal(add.code, 0, add.err);
-  if (promote) assert.match(cli(h.env, 'rule', 'promote', rule.id).out, /shadow -> enforce/);
-}
 const SUB = { agent_id: 'a1', agent_type: 'Explore' };
 
 test('the pre-call matcher covers Grep, Glob, Agent, Task and MCP tools, and leaves Read out', () => {
