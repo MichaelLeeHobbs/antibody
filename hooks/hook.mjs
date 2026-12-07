@@ -490,11 +490,15 @@ async function post(input) {
     const started = startedAt(input);
     const ranMs = started ? Date.now() - started : null;
     if (ranMs && ranMs > config().slowMs && !ti.run_in_background) log(input, { kind: 'slow', cwd: input.cwd, tool, command: ti.command, ranMs, signature: signature(tool, ti.command, 'slow') });
-    if (ti.run_in_background) {
-      const resp = typeof input.tool_response === 'string' ? input.tool_response : JSON.stringify(input.tool_response ?? '');
-      const id = resp.match(BG_ID)?.[1];
-      if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), tool, command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
-    }
+    // A task in the background: one Claude asked for, or a call Claude Code moved there (it ran past
+    // its timeout, or the person sent it there), whose result carries the task's id with no
+    // run_in_background. Until 2026-12, only the first kind was recorded, so a stop of the second
+    // logged no command, though it held most of the real hangs. Only the structured field is read
+    // for a moved call: any command's output can say "ID: x".
+    const r = input.tool_response;
+    const bgId = r && typeof r === 'object' && typeof r.backgroundTaskId === 'string' ? r.backgroundTaskId : null;
+    const id = bgId || (ti.run_in_background ? (typeof r === 'string' ? r : JSON.stringify(r ?? '')).match(BG_ID)?.[1] : null);
+    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', tool, command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
@@ -524,8 +528,12 @@ async function post(input) {
     const bgf = id ? join(paths().state, 'bg', `${safe(id)}.json`) : null;
     const bg = bgf ? readJson(bgf) : null;
     if (bgf) try { rmSync(bgf, { force: true }); } catch {}
-    const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, signature: signature('Bash', bg?.command, 'stall') });
-    context.push(tell(
+    // Stopping a task Claude started in the background on purpose was answered `intended` 78 times in
+    // 81 up to 2026-12-06, long or short, so it is logged as that and asks nothing. A record from
+    // before `how` existed was always one of these. A task moved there, or one with no record, asks.
+    const asked = bg && (bg.how || 'asked') === 'asked';
+    const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, how: bg?.how, signature: signature('Bash', bg?.command, 'stall'), auto: asked ? 'intended' : undefined });
+    if (!asked) context.push(tell(
       input,
       'stall',
       `antibody logged this stop as a possible stall (event ${ev.id}${bg ? `: \`${String(bg.command).slice(0, 120)}\`` : ''}). ` +

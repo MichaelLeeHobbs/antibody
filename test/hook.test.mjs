@@ -135,15 +135,34 @@ test('PostToolUseFailure: logs, classifies noise, and hands back a known fix', (
   h.done();
 });
 
-test('stalls: a killed background task and an interrupted call are both logged', () => {
+test('stalls: a killed background task and an interrupted call are both logged', async () => {
   const h = tempHome();
   cli(h.env, 'init');
+  // Started in the background on purpose: its stop is logged as intended, with its command, and asks nothing.
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch server.ts', run_in_background: true }), tool_response: 'Command running in background with ID: bash_3' });
-  const stop = hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_3' }), tool_response: 'stopped' });
+  assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_3' }), tool_response: 'stopped' }), null);
+  // Moved there by Claude Code after its timeout (the structured result names the task): the stop asks, with the command.
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'pnpm gate' }), tool_response: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'bmoved1', timedOutAfterMs: 600000 } });
+  const stop = hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bmoved1' }), tool_response: 'stopped' });
   assert.match(stop.additionalContext, /possible stall/);
-  assert.match(stop.additionalContext, /npx tsx watch server\.ts/);
+  assert.match(stop.additionalContext, /pnpm gate/);
   assert.match(stop.additionalContext, /: antibody note e\w+ "<why it hung>"/, 'a Bash task is told the short name');
-  hook(h.env, { hook_event_name: 'PostToolUse', ...call('PowerShell', { command: 'npm run dev', run_in_background: true }), tool_response: 'Command running in background with ID: ps_4' });
+  // An id in a plain command's output is not a background task.
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'gh run list' }), tool_response: 'ID: 123456 completed' });
+  assert.ok(!existsSync(join(h.env.ANTIBODY_HOME, 'state', 'bg', '123456.json')));
+  // No record at all: asks, as before.
+  assert.match(hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'unknown9' }), tool_response: 'stopped' }).additionalContext, /possible stall/);
+  const stalls = events(h.env).filter((e) => e.kind === 'stall');
+  assert.deepEqual(stalls.map((e) => [e.command, e.how, e.auto]), [['npx tsx watch server.ts', 'asked', 'intended'], ['pnpm gate', 'moved', undefined], [undefined, undefined, undefined]]);
+  assert.ok(stalls.every((e) => e.ranMs === undefined || typeof e.ranMs === 'number'));
+  // On this seeded folder, friction counts two stall prompts (not three), and the report leaves the
+  // stop that was logged as intended out of what needs covering and out of the stall note rate.
+  const { measure } = await import('../lib/friction.mjs');
+  assert.equal(measure(events(h.env, { all: true }), { days: 1 }).t4.what.stall.n, 2);
+  const rep = cli(h.env, 'report', '--days', '7').out;
+  assert.match(rep, /- stalls: 0 of 2 noted/);
+  assert.doesNotMatch(rep.split('## Stalls and interrupts')[1].split('\n## ')[0], /npx tsx watch/);
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('PowerShell', { command: 'npm run dev' }), tool_response: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'ps_4' } });
   const psStop = hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'ps_4' }), tool_response: 'stopped' });
   assert.match(psStop.additionalContext, /: node ".*antibody\.mjs" note e\w+ "<why it hung>"/, 'a PowerShell task is told the full form');
 
