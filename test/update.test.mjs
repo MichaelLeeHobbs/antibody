@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -344,16 +344,36 @@ test('friction counts the weekly ask\'s characters once, out of the one said eve
   r.log(...week);
   mkdirSync(join(r.env.ANTIBODY_HOME, 'reviews'), { recursive: true });
   writeFileSync(join(r.env.ANTIBODY_HOME, 'state', 'review.json'), JSON.stringify({ firstSeen: daysAgo(3) }));
-  const out = said(r.env);
+  const res = begin(r.env);
+  const out = res.systemMessage;
   assert.ok(out.includes(WEEKLY_ASK) && /review last ran never/.test(out), 'the ask goes out in the same message as the other notices');
+  // What the session is told to do with the notices, ASK_HOW included, rides along in additionalContext.
+  const how = res.hookSpecificOutput.additionalContext.split('\n').at(-1);
+  assert.match(how, /Never start \/antibody:share yourself/);
   const starts = events(r.env, { all: true }).filter((e) => e.kind === 'said');
   assert.equal(starts.length, 1, 'one said event');
-  assert.equal(starts[0].chars, out.length);
+  assert.equal(starts[0].chars, out.length + how.length, 'the notices and what the session is told to do with them');
   assert.equal(starts[0].parts['share-ask'], WEEKLY_ASK.length);
+  assert.equal(starts[0].parts.instructions, how.length);
   const f = cli(r.env, 'friction').out;
   assert.match(f, new RegExp(`share-ask 1x ${WEEKLY_ASK.length}\\b`));
+  assert.match(f, new RegExp(`instructions 1x ${how.length}\\b`));
   assert.match(f, new RegExp(`session-start 1x ${out.length - WEEKLY_ASK.length}\\b`), 'the rest of the message, once');
   r.h.done();
+});
+
+test('dates in state/share.json later than now (a clock set back, a synced folder) never give a second ask the same day', () => {
+  const tomorrow = new Date(Date.now() + DAY).toISOString();
+  const r = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(20), round: [tomorrow] } });
+  r.log(...week);
+  for (let i = 0; i < 3; i++) assert.equal(said(r.env), '', `a showing dated tomorrow counts as today (${i})`);
+  r.h.done();
+  for (const state of [{ question: daysAgo(30), asked: new Date(Date.now() + 30 * DAY).toISOString() }, { question: daysAgo(30), asked: daysAgo(20), sent: [{ date: tomorrow, url: 'x' }] }]) {
+    const f = reports({ share: true, state });
+    f.log(...week);
+    assert.equal(said(f.env), '', JSON.stringify(state));
+    f.h.done();
+  }
 });
 
 test('a session start that finds another deciding says nothing about reports; a lock left by a dead process is taken after a minute', () => {
@@ -398,6 +418,24 @@ test('a session started in the data folder (the scheduled review) never uses up 
   }
   assert.equal(said(r.env, { cwd: `${home}-other` }), QUESTION, 'a folder that only starts with its name is elsewhere');
   r.h.done();
+  // The same folder by another road: on Windows an administrative share or a \\?\ path, elsewhere a
+  // symbolic link to the data folder.
+  const far = reports({ state: null });
+  far.log(...week);
+  const h2 = far.env.ANTIBODY_HOME;
+  const roads = [];
+  if (process.platform === 'win32') {
+    roads.push(`\\\\?\\${h2}`, join(h2, 'reviews').replace(/^([A-Za-z]):/, (m, d) => `\\\\localhost\\${d}$`));
+  } else {
+    const link = join(far.h.dir, 'linked');
+    symlinkSync(h2, link);
+    roads.push(link, join(link, 'reviews'));
+  }
+  for (const cwd of roads) {
+    assert.equal(said(far.env, { cwd }), '', cwd);
+    assert.equal(existsSync(join(h2, 'state', 'share.json')), false, `nothing recorded for ${cwd}`);
+  }
+  far.h.done();
   const on = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
   on.log(...week);
   const before = readFileSync(join(on.env.ANTIBODY_HOME, 'state', 'share.json'), 'utf8');

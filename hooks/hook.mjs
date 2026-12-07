@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // Imported before the try that records a crash: recording needs it (and lib/events.mjs), so a
 // release that can't import either can't record anything. The CLI imports both and fails loudly.
-import { PLUGIN_ROOT, config, ensureDir, lastReview, learnedText, paths, under } from '../lib/config.mjs';
+import { PLUGIN_ROOT, config, ensureDir, inside, lastReview, learnedText, paths } from '../lib/config.mjs';
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
@@ -594,7 +594,7 @@ async function sessionStart(input) {
   // subagent, and never in the data folder, where the scheduled review runs and nobody reads them.
   // A failure here costs the notice, never the others.
   const setUp = existsSync(paths().home);
-  const review = typeof input.cwd === 'string' && under(input.cwd, paths().home);
+  const review = typeof input.cwd === 'string' && inside(input.cwd, paths().home);
   if (setUp && input.source === 'startup' && !input.agent_id && !review && isRealTraffic(input)) {
     try {
       const { question, weeklyAsk } = await import('../lib/share.mjs');
@@ -621,10 +621,13 @@ async function sessionStart(input) {
     if (has('share-question')) how.push(QUESTION_HOW);
     if (has('share-ask')) how.push(ASK_HOW);
   }
+  const instructions = how.join(' ');
+  // What the session is told to do with the notices is said too, so it is counted as one more part.
+  const counted = { chars: text.length + instructions.length, parts: { ...Object.fromEntries(shown.map(([w, t]) => [w, t.length])), instructions: instructions.length } };
   // The CLI shows systemMessage, but the desktop app doesn't, so Claude gets the text too and passes it on.
   out({
-    systemMessage: setUp ? tell(input, 'session-start', text, { parts: Object.fromEntries(shown.map(([w, t]) => [w, t.length])) }) : text,
-    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\n${how.join(' ')}` },
+    systemMessage: setUp ? tell(input, 'session-start', text, counted) : text,
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\n${instructions}` },
   });
 }
 

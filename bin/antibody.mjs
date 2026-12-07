@@ -15,7 +15,7 @@ import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } fro
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
-import { CHANGED, NEEDS_AS, NOT_DRAFT, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
+import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -417,7 +417,14 @@ async function main() {
     case 'share': {
       const forms = ['--on', '--off', '--question'].filter((f) => args.includes(f));
       if (forms.length) {
+        // `share --on` alone is what core.confirm-share-on relies on: with any other argument it fails here.
         if (args.length > 1) fail('share --on, --off and --question each go on their own.');
+        // Before setup they create nothing: a data folder is what tells the hook antibody is set up.
+        if (!existsSync(paths().home)) {
+          if (forms[0] === '--on') fail(NOT_SET_UP);
+          say(NOT_SET_UP);
+          return;
+        }
         try {
           if (forms[0] === '--question') {
             const q = question({ wait: 2000 });
