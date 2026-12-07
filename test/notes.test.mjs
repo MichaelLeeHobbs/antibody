@@ -158,6 +158,14 @@ test('Stop: test and intended answers count, non-shell failures show their error
   assert.match(many.reason, /10 failed calls/);
   assert.equal((many.reason.match(/^- e\w+ /gm) || []).length, 8);
   assert.match(many.reason, /- and 2 more/);
+  // Eight listed calls cost about 100 characters each in the old shape (a command line plus a note
+  // line with the plugin's full path); one line each now.
+  assert.ok(many.reason.length < 8 * 100, `listing of 8 is ${many.reason.length} characters`);
+
+  // A PowerShell call anywhere in the list gets the full form, which works in either shell.
+  fail(h.env, 'cargo test');
+  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('PowerShell', { command: 'Get-Thing -Bad' }), error: 'Exit code 1\nerror: bad' });
+  assert.match(stop(h.env).reason, /: node ".*antibody\.mjs" note <id> "<the fix>"/);
   h.done();
 });
 

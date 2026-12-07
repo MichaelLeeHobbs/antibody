@@ -113,6 +113,10 @@ test('stalls: a killed background task and an interrupted call are both logged',
   const stop = hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_3' }), tool_response: 'stopped' });
   assert.match(stop.additionalContext, /possible stall/);
   assert.match(stop.additionalContext, /npx tsx watch server\.ts/);
+  assert.match(stop.additionalContext, /: antibody note e\w+ "<why it hung>"/, 'a Bash task is told the short name');
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('PowerShell', { command: 'npm run dev', run_in_background: true }), tool_response: 'Command running in background with ID: ps_4' });
+  const psStop = hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'ps_4' }), tool_response: 'stopped' });
+  assert.match(psStop.additionalContext, /: node ".*antibody\.mjs" note e\w+ "<why it hung>"/, 'a PowerShell task is told the full form');
 
   const c = call('Bash', { command: 'grep -n foo $EMPTY' });
   hook(h.env, { hook_event_name: 'PreToolUse', ...c });
@@ -288,7 +292,7 @@ test('a refusal names what was refused in the tool\'s own terms: the command on 
   addRule(h, { id: 'twg.prod', action: 'ask', match: { name: 'twg', hasFlag: '--prod' }, message: 'This deploys to production.', cases: { fire: ['twg deploy --prod'], pass: ['twg deploy'] } });
 
   assert.match(pre(h, 'Grep', { pattern: 'x', path: '/' }).permissionDecisionReason, /^antibody \[grep\.root\] Not the whole disk\. Take the alternative it names; don't reshape the call to get past the check\./);
-  assert.match(pre(h, 'Bash', { command: 'twg push --force' }).permissionDecisionReason, /^antibody \[twg\.force\] Never force a push\. Take the alternative it names; don't reshape the command to get past the check\./);
+  assert.match(pre(h, 'Bash', { command: 'twg push --force' }).permissionDecisionReason, /^antibody \[twg\.force\] Never force a push\. Take the alternative it names; don't reshape the command to get past the check\. If the rule is wrong for this case, say so with: antibody note "<why the rule is wrong>"$/);
   // A file write is a call too: it has no command.
   addRule(h, { id: 'edit.env', tools: ['Edit'], match: { input: { file_path: '\\.env$' } }, message: 'Not the env file.', cases: { fire: [{ input: { file_path: 'app/.env' } }], pass: [{ input: { file_path: 'app/main.js' } }] } });
   assert.match(pre(h, 'Edit', { file_path: 'app/.env', old_string: 'a', new_string: 'b' }).permissionDecisionReason, /^antibody \[edit\.env\] Not the env file\. Take the alternative it names; don't reshape the call to get past the check\./);
