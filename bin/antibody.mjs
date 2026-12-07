@@ -973,11 +973,12 @@ function report(n, { rules, errors }) {
   }
 
   // A refusal costs a turn every time, and a rule that refuses the same shape all week isn't teaching:
-  // something keeps showing sessions the bad form (#65). More than one a day, from more than one
-  // session, so a single runaway agent doesn't count.
+  // something keeps showing sessions the bad form (#65). The bar is for the review's 7-day window
+  // (more than one a day), from more than one session, so a single runaway agent doesn't count. A
+  // refusal answered as test or intended is left out, and a rule that no longer exists isn't listed.
   const refused = rules.map((r) => {
-    const ev = events.filter((e) => e.kind === 'block' && e.rule === r.id);
-    return { r, ev, sess: new Set(ev.map((e) => e.session_id)).size };
+    const ev = events.filter((e) => e.kind === 'block' && e.rule === r.id && !dismissed(e));
+    return { r, ev, sess: new Set(ev.map((e) => e.session_id).filter(Boolean)).size };
   }).filter((x) => x.ev.length >= REFUSED_OFTEN.refusals && x.sess >= REFUSED_OFTEN.sessions).sort((a, b) => b.ev.length - a.ev.length);
   if (refused.length) {
     p();
