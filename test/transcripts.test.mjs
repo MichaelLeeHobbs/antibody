@@ -51,7 +51,9 @@ test('the report holds back a shadow rule whose transcript hits mostly ran fine,
       writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: `e${rule}${s}`, ts: new Date().toISOString(), kind: 'shadow', rule, tool: 'Bash', command: cmd, session_id: s }) + '\n', { flag: 'a' });
     }
   }
-  const rep = cli(h.env, 'report', '--days', '7').out;
+  const rr = cli(h.env, 'report', '--days', '7');
+  assert.equal(rr.code, 0, rr.err);
+  const rep = rr.out;
   const block = (id) => rep.split('\n').slice(rep.split('\n').findIndex((l) => l.startsWith(`- ${id} `))).slice(0, 7).join('\n');
   assert.match(block('twg.force'), /held back: most of its calls in the transcripts ran fine/);
   assert.match(block('twg.force'), /3 of 6 shell calls hit: 3 ran fine, 0 failed, 0 refused or broke/);
@@ -90,7 +92,9 @@ test('the report redacts a command it prints from the transcripts', () => {
   seed(h, { main: [1, 2, 3].flatMap((n) => [use(`o${n}`, `twg push --force --token ${tok}`), result(`o${n}`, 'pushed')]) });
   addRule(h, twgForce, { promote: false });
   for (const s of ['s1', 's2', 's3']) writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: `e${s}`, ts: new Date().toISOString(), kind: 'shadow', rule: 'twg.force', tool: 'Bash', command: 'twg push --force', session_id: s }) + '\n', { flag: 'a' });
-  const rep = cli(h.env, 'report', '--days', '7').out;
+  const rr = cli(h.env, 'report', '--days', '7');
+  assert.equal(rr.code, 0, rr.err);
+  const rep = rr.out;
   assert.match(rep, /ran fine: .*\[REDACTED\]/);
   assert.doesNotMatch(rep, new RegExp(tok));
   h.done();
@@ -101,7 +105,9 @@ test('with no transcripts the report says so and judges on hit counts alone', ()
   cli(h.env, 'init');
   addRule(h, twgForce, { promote: false });
   for (const s of ['s1', 's2', 's3']) writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: `e${s}`, ts: new Date().toISOString(), kind: 'shadow', rule: 'twg.force', tool: 'Bash', command: 'twg push --force', session_id: s }) + '\n', { flag: 'a' });
-  const rep = cli(h.env, 'report', '--days', '7').out;
+  const rr = cli(h.env, 'report', '--days', '7');
+  assert.equal(rr.code, 0, rr.err);
+  const rep = rr.out;
   assert.match(rep, /transcripts: none readable, so it is judged on its hit counts alone/);
   h.done();
 });
