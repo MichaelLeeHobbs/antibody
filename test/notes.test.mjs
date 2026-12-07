@@ -92,6 +92,35 @@ test('a recovery follows only a failed shell call with a command, and a failed R
   h.done();
 });
 
+test('a recovery is a later run of the same command, not any call that shares its first word (#97)', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const ok = (command) => hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command }), tool_response: 'ok' });
+  const recoveries = () => events(h.env).filter((e) => e.kind === 'recovery').map((e) => [e.after, e.command]);
+  const push = idIn(fail(h.env, 'git push origin no-such-branch', 'Exit code 1\nerror: src refspec no-such-branch does not match any').additionalContext);
+  assert.equal(ok('git log -1'), null, 'git log fixed nothing');
+  assert.equal(ok('git diff'), null);
+  assert.equal(ok('git push origin main'), null, 'another branch is another push, and Stop still asks about the failure');
+  assert.match(ok('git push --set-upstream origin no-such-branch').additionalContext, new RegExp(`that worked after event ${push} failed`), 'the same push with a flag added');
+  // Flags are skipped, not stopped at: a flag before the subcommand doesn't make every call one job.
+  const wt = idIn(fail(h.env, 'git -C wt push origin feat', 'Exit code 1\nerror: failed to push some refs').additionalContext);
+  assert.equal(ok('git -C wt log -1'), null);
+  assert.equal(ok('node --version'), null, 'a bare command name starts every call of it, so it matches only itself');
+  assert.match(ok('git -C wt push --force-with-lease origin feat').additionalContext, new RegExp(`that worked after event ${wt} failed`));
+  // A trailing guard is not the job, and a timeout's duration is a value.
+  const guarded = idIn(fail(h.env, 'pnpm test || exit 1', 'Exit code 1\nERR_PNPM_NO_SCRIPT Missing script: test').additionalContext);
+  assert.equal(ok('git status || exit 1'), null);
+  assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('PowerShell', { command: 'git log -1; if ($?) { "ok" }' }), tool_response: 'ok' }), null);
+  assert.match(ok('pnpm test --if-present || exit 1').additionalContext, new RegExp(`that worked after event ${guarded} failed`));
+  const slow = idIn(fail(h.env, 'timeout 60 node build.mjs', 'Exit code 124\nerror: killed').additionalContext);
+  assert.match(ok('timeout 300 node build.mjs').additionalContext, new RegExp(`that worked after event ${slow} failed`));
+  // A path counts by its last part, so the same tool on another file is another job.
+  fail(h.env, 'sed -n 1,5p src/a.ts', 'Exit code 2\nsed: can\'t read src/a.ts: No such file or directory');
+  assert.equal(ok('sed -n 1,5p lib/b.ts'), null);
+  assert.deepEqual(recoveries().map(([after]) => after), [push, wt, guarded, slow]);
+  h.done();
+});
+
 test('a recovery after a known issue does not ask for a note', () => {
   const h = tempHome();
   cli(h.env, 'init');
@@ -145,21 +174,21 @@ test('Stop blocks once for unnoted failures and never loops', () => {
   assert.match(stop(h.env).reason, new RegExp(e));
 
   // A failure a later call recovered from was asked about by the recovery prompt, so Stop doesn't block for it.
-  const g = idIn(fail(h.env, 'cargo tset').additionalContext);
+  const g = idIn(fail(h.env, 'cargo test --relase').additionalContext);
   assert.match(hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'cargo test' }), tool_response: 'ok' }).additionalContext, new RegExp(`that worked after event ${g}`));
   const lone = idIn(fail(h.env, 'make deploy').additionalContext);
   const both = stop(h.env);
   assert.match(both.reason, new RegExp(lone));
   assert.doesNotMatch(both.reason, new RegExp(g), 'the recovered failure is not listed');
-  const g2 = idIn(fail(h.env, 'cargo tset').additionalContext);
+  const g2 = idIn(fail(h.env, 'cargo test --relase').additionalContext);
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'cargo test' }), tool_response: 'ok' });
   assert.equal(stop(h.env), null, `only a recovered failure (${g2}): no block`);
 
   // A note through the recovery counts.
-  const f = idIn(fail(h.env, 'npm run bild').additionalContext);
-  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npm run build' }), tool_response: 'ok' });
+  const f = idIn(fail(h.env, 'npm run build --if-presnt').additionalContext);
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npm run build --if-present' }), tool_response: 'ok' });
   const rec = events(h.env).find((x) => x.kind === 'recovery' && x.after === f);
-  cli(h.env, 'note', rec.id, 'typo in the script name');
+  cli(h.env, 'note', rec.id, 'typo in the flag');
   assert.equal(stop(h.env), null);
 
   writeFileSync(join(h.env.ANTIBODY_HOME, 'config.json'), JSON.stringify({ noteCheck: false }));
@@ -231,7 +260,7 @@ test('the report shows the note rate, lists recovered-but-not-noted pairs, and l
   cli(h.env, 'init');
   const fixed = idIn(fail(h.env, 'twg get --id X-1').additionalContext);
   cli(h.env, 'note', fixed, 'keys are positional');
-  const silent = idIn(fail(h.env, 'gh run lst').additionalContext);
+  const silent = idIn(fail(h.env, 'gh run list --limt 5').additionalContext);
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'gh run list' }), tool_response: 'ok' });
   const red = idIn(fail(h.env, 'pnpm vitest run', 'Exit code 1\nFAIL src/a.test.ts expected 2').additionalContext);
   cli(h.env, 'note', red, 'test: a real failing test in the project');
@@ -257,7 +286,7 @@ test('the report shows the note rate, lists recovered-but-not-noted pairs, and l
   assert.match(out, /- stalls: 1 of 1 noted \(100%\)/);
   assert.match(out, /Answers: intended 2, fix 1, test 1\./);
   assert.match(out, /## Recovered but not noted \(1 events\)/);
-  assert.match(out, new RegExp(`failed \\(${silent}\\): "gh run lst"\\n  worked: "gh run list"`));
+  assert.match(out, new RegExp(`failed \\(${silent}\\): "gh run list --limt 5"\\n  worked: "gh run list"`));
 
   const notCovered = out.split('## Not covered')[1].split('## Recovered')[0];
   assert.match(notCovered, /twg get/);

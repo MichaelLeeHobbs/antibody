@@ -251,7 +251,7 @@ test('state files never hold an unredacted command', () => {
   assert.match(sess, /curl/);
   assert.doesNotMatch(sess, new RegExp(secret));
   // The retry with the same (redacted) secret is still seen as the call that worked.
-  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: `curl -H "Authorization: token ${secret}" https://api.example/y` }), tool_response: 'ok' });
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: `curl -sS -H "Authorization: token ${secret}" https://api.example/x` }), tool_response: 'ok' });
   assert.ok(events(h.env).some((e) => e.kind === 'recovery'));
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: `serve --token=${secret}`, run_in_background: true }), tool_response: 'Command running in background with ID: bash_9' });
   hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Edit', { file_path: '/x', api_key: 'plainlookingvalue123', nested: { authToken: 12345678 } }), error: 'failed' });

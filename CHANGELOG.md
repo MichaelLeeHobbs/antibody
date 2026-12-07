@@ -4,6 +4,13 @@ Claude Code notices an update only when the version changes, so every release bu
 
 ## Unreleased
 
+- **A later call counts as the recovery of a failed one only when it runs the same command** ([#97](https://github.com/MichaelLeeHobbs/antibody/issues/97)). A shell call that worked was taken as the fix of the last failure when its first word matched, so `git log` after a failed `git push` asked for a fix note, showed in the report as what worked, and (since #62) took the failure off the Stop check. Now the two calls must run the same job:
+  - **The job is the command and up to four plain words after it,** from the command a call's status came from, past a trailing guard such as `|| exit 1` or PowerShell's `if ($?)`. A path counts by its last part. Flags, quoted patterns, numbers and assignments are skipped, not stopped at.
+  - **The two jobs must be equal, or the shorter, of two words or more, must start the longer.** A bare command name matches only itself.
+  - **So these count:** `git push origin x` retried as `git push -u origin x`, a `gh api` call with its jq rewritten, `timeout 60 node build.mjs` retried as `timeout 300 node build.mjs`.
+  - **These don't:** `git log` after `git push`, `git -C wt log` after `git -C wt push`, `sed` on another file, `git status || exit 1` after `pnpm test || exit 1`.
+
+  A failure no later call recovered from is asked about at Stop, as before. On a hand-labelled sample of 60 of the 728 recoveries logged up to 2026-12-07, this keeps 6 of 13 real recoveries and 3 of 42 false ones. Matching on equal heads keeps 7 and 8; matching on the first two words would have added about three false recoveries for each real one. Recovery counts in `antibody report`, `antibody friction` and field reports drop from this release, with no change in behaviour behind them.
 - **`core.confirm-bug-report` sees a bug report filed from inside a loop, an `if`, a group or a command substitution** ([#98](https://github.com/MichaelLeeHobbs/antibody/issues/98)). The rule read only the commands a call ran at its top level. So `for k in a b; do url=$(gh issue create --repo MichaelLeeHobbs/antibody ...); done` went through, and issues #57 to #67 were filed that way. It now reads every command a call runs. That covers:
   - the body of a loop, an `if`, a `case` arm, a `{ }` group, a `( )` subshell or a function, and a PowerShell `foreach`, `ForEach-Object` or `if` block or `$x =` assignment;
   - a script given to `sh -c`, `eval`, `cmd /c`, `pwsh -c` or `Invoke-Expression`;
