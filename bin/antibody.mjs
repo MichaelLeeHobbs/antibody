@@ -153,7 +153,9 @@ function checkNewRule(r, rules) {
   if (wrong.length) fail(`${r.id}: ${wrong.join('\n')}`);
   if (!r.cases?.fire?.length || !r.cases?.pass?.length) fail(`${r.id}: give at least one "fire" and one "pass" case`);
   const lints = lint(compile(r));
-  if (lints.length) fail(`${r.id}: ${lints.join('\n')}`);
+  const refused = lints.filter((x) => x.refuse);
+  if (refused.length) fail(`${r.id}: ${refused.map((x) => x.message).join('\n')}`);
+  for (const x of lints) say(`note: ${r.id}: ${x.message}`);
 }
 
 // The permission entries antibody needs in ~/.claude/settings.json. No entry names the plugin's
@@ -663,9 +665,9 @@ async function main() {
         say(`${f.length ? 'FAIL' : 'ok  '}  ${r.id}  (${(r.cases?.fire || []).length} fire, ${(r.cases?.pass || []).length} pass)`);
         for (const x of f) say(`        ${JSON.stringify(x)}`);
         // Listed, not failed: a rule already installed keeps working until the review narrows it.
-        for (const m of lint(r)) { linted++; say(`LINT  ${r.id}: ${m}`); }
+        for (const m of lint(r)) { linted++; say(`LINT  ${r.id}: ${m.message}`); }
       }
-      if (linted) say(`${linted} lint findings above: they don't fail this run, but rule add refuses them in a new rule.`);
+      if (linted) say(`${linted} lint findings above: they don't fail this run; rule add refuses the regex ones in a new rule.`);
       say(`${rules.length} rules, ${bad} failing`);
       process.exit(bad ? 1 : 0);
     }

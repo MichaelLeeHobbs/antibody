@@ -450,22 +450,25 @@ test('a case\'s input.command reaches the rule: a rule on an MCP tool\'s command
 
 test('lint: a \\bverb\\b regex that also matches verb-suffix, and a guard that refuses --help', () => {
   const rule = (r) => compile({ action: 'deny', message: 'm', ...r });
+  const msgs = (r) => lint(r).map((x) => x.message);
+  assert.deepEqual(lint(rule({ id: 'a', match: { command: '\\bpush\\b' }, cases: { fire: ['git push'], pass: ['ls'] } })).map((x) => x.refuse), [true], 'the regex finding refuses');
+  assert.deepEqual(lint(rule({ id: 'g', match: { name: 'twg', hasFlag: '--force' }, cases: { fire: ['twg push --force'], pass: ['twg push'] } })).map((x) => x.refuse), [false], 'the --help finding only warns');
   // `-` is a word boundary, so `push\b` catches `push-mirror`, alone or with context around it.
-  assert.match(lint(rule({ id: 'a', match: { command: '^git\\s+push\\b' }, cases: { fire: ['git push --force'], pass: ['git status'] } }))[0], /\\bpush\\b.*"push-…".*\\bpush\(\?!\[\\w-\]\)/);
-  assert.equal(lint(rule({ id: 'a', match: { raw: '\\bclose\\b' }, cases: { fire: ['tool close 3'], pass: ['ls'] } })).length, 1);
-  assert.deepEqual(lint(rule({ id: 'a', match: { command: '^git\\s+push(?![\\w-])' }, cases: { fire: ['git push --force'], pass: ['git status'] } })), []);
-  assert.deepEqual(lint(rule({ id: 'a', match: { command: '\\bpush\\b(?!-)' }, cases: { fire: ['git push'], pass: ['ls'] } })), []);
+  assert.match(msgs(rule({ id: 'a', match: { command: '^git\\s+push\\b' }, cases: { fire: ['git push --force'], pass: ['git status'] } }))[0], /\\bpush\\b.*"push-…".*\\bpush\(\?!\[\\w-\]\)/);
+  assert.equal(msgs(rule({ id: 'a', match: { raw: '\\bclose\\b' }, cases: { fire: ['tool close 3'], pass: ['ls'] } })).length, 1);
+  assert.deepEqual(msgs(rule({ id: 'a', match: { command: '^git\\s+push(?![\\w-])' }, cases: { fire: ['git push --force'], pass: ['git status'] } })), []);
+  assert.deepEqual(msgs(rule({ id: 'a', match: { command: '\\bpush\\b(?!-)' }, cases: { fire: ['git push'], pass: ['ls'] } })), []);
   // Inside `any` and `not` too.
-  assert.equal(lint(rule({ id: 'a', match: { name: 'git', any: [{ command: '\\bpush\\b' }] }, cases: { fire: ['git push'], pass: ['git status --help'] } })).length, 1);
+  assert.equal(msgs(rule({ id: 'a', match: { name: 'git', any: [{ command: '\\bpush\\b' }] }, cases: { fire: ['git push'], pass: ['git status --help'] } })).length, 1);
 
   // A guard on a named command that still refuses its own call with --help.
   const guard = { id: 'g', match: { name: 'twg', hasFlag: '--force' }, cases: { fire: ['twg push --force'], pass: ['twg push'] } };
-  assert.match(lint(rule(guard))[0], /refuses "twg push --force --help"/);
-  assert.match(lint(rule({ ...guard, action: 'ask' }))[0], /asks about/);
-  assert.deepEqual(lint(rule({ ...guard, match: { ...guard.match, lacksFlag: '--help' }, cases: { fire: ['twg push --force'], pass: ['twg push', 'twg push --force --help'] } })), []);
-  assert.deepEqual(lint(rule({ ...guard, cases: { fire: ['twg push --force'], pass: ['twg push', 'twg help push'] } })), [], 'a pass case shows the rule thought about help');
-  assert.deepEqual(lint(rule({ ...guard, action: 'warn' })), [], 'a warn stops nothing');
-  assert.deepEqual(lint(rule({ id: 'g', match: { command: 'twg.*--force' }, cases: { fire: ['twg push --force'], pass: ['twg push'] } })).filter((m) => /--help/.test(m)), [], 'only a rule that names its command');
+  assert.match(msgs(rule(guard))[0], /refuses "twg push --force --help"/);
+  assert.match(msgs(rule({ ...guard, action: 'ask' }))[0], /asks about/);
+  assert.deepEqual(msgs(rule({ ...guard, match: { ...guard.match, lacksFlag: '--help' }, cases: { fire: ['twg push --force'], pass: ['twg push', 'twg push --force --help'] } })), []);
+  assert.deepEqual(msgs(rule({ ...guard, cases: { fire: ['twg push --force'], pass: ['twg push', 'twg help push'] } })), [], 'a pass case shows the rule thought about help');
+  assert.deepEqual(msgs(rule({ ...guard, action: 'warn' })), [], 'a warn stops nothing');
+  assert.deepEqual(msgs(rule({ id: 'g', match: { command: 'twg.*--force' }, cases: { fire: ['twg push --force'], pass: ['twg push'] } })).filter((m) => /--help/.test(m)), [], 'only a rule that names its command');
 });
 
 test('rule add refuses a rule with a lint finding; every pack rule is lint-clean', async () => {
@@ -477,6 +480,6 @@ test('rule add refuses a rule with a lint finding; every pack rule is lint-clean
   assert.notEqual(r.code, 0);
   assert.match(r.err, /git\.push: the regex .* also matches "push-…"/);
   const { rules } = await loadRules({ packs: ['core', 'git-bash-windows', 'protect-settings'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: {} });
-  assert.deepEqual(rules.flatMap((x) => lint(x).map((m) => `${x.id}: ${m}`)), []);
+  assert.deepEqual(rules.flatMap((x) => lint(x).map((m) => `${x.id}: ${m.message}`)), []);
   h.done();
 });
