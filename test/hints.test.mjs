@@ -85,6 +85,34 @@ test('rule add refuses a hint with no message, which would spend its marker and 
   h.done();
 });
 
+test('a hint with no message in a rule file written by hand spends no marker and logs no delivery', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  // `rule add` refuses this file; one written straight into the data folder is loaded as it is.
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'rules'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'rules', 'by-hand.json'), JSON.stringify([
+    hintRule({ id: 'twg.mute', state: 'enforce', message: undefined }),
+    hintRule({ id: 'twg.blank', state: 'enforce', message: '  ' }),
+    hintRule({ id: 'twg.quiet', state: 'shadow', message: '' }),
+    hintRule({ state: 'enforce' }),
+  ]));
+  assert.deepEqual(twg(h), { hookEventName: 'PreToolUse', additionalContext: MSG }, 'only the hint that has words is delivered');
+  assert.match(markers(h, 'test-session').join(' '), ONE_MARKER, 'and only it has a marker');
+  assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule]), [['hint', 'twg.keys']]);
+  assert.deepEqual(said(h).map(([what, , , rules]) => [what, rules]), [['hint', ['twg.keys']]]);
+  h.done();
+});
+
+test('a call with no session id, and a dry run, get no hint and spend no marker', () => {
+  const h = home(hintRule());
+  assert.equal(twg(h, undefined, { session_id: undefined }), null, 'no session id: a test or a person running the hook by hand');
+  assert.equal(hook({ ...h.env, ANTIBODY_DRY_RUN: '1' }, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'twg jira workitem get MED-1' }) }), null, 'a dry run');
+  assert.equal(existsSync(hintsDir(h)), false, 'no marker was written');
+  assert.deepEqual(events(h.env, { all: true }), []);
+  assert.equal(twg(h).additionalContext, MSG, 'so the session\'s first real call still gets it');
+  h.done();
+});
+
 test('with the call marker path blocked, a deny on a shell call is still returned', () => {
   const h = home(denyForce);
   mkdirSync(join(h.env.ANTIBODY_HOME, 'state'), { recursive: true });
@@ -519,6 +547,40 @@ test('judge: the day of the change is in neither span', () => {
   assert.deepEqual([today.change.days, today.change.after, today.change.rose], [0, { n: 0, sessions: 0, per100: null }, false]);
 });
 
+test('judge: a hint\'s own events add no session to a rate, and an agent is reached only by a delivery in the window', () => {
+  const cut = Date.parse('2026-12-03');
+  const now = cut + 9 * DAY;
+  const { ev, bad } = logTo(now);
+  const day = (d) => 9 - d;
+  const many = (n, f) => Array.from({ length: n }, (_, k) => f(k));
+  // What a delivery logs: the hint event and what was said, both in the session that used the tool.
+  const told = (session_id, d) => [
+    ev('hint', day(d), { tool: 'Bash', command: 'twg list', rule: 'twg.keys', action: 'hint', session_id, call: `h-${session_id}` }),
+    ev('said', day(d), { what: 'hint', chars: MSG.length, rules: ['twg.keys'], session_id, call: `h-${session_id}` }),
+  ];
+  const log = [
+    ev('session', day(-9), { session_id: 'p0' }),
+    // Before: ten sessions with a logged start, four failures. After: ten more, seven failures.
+    ...many(10, (k) => ev('session', day(-3), { session_id: `b${k}` })),
+    ...many(4, (k) => ev('failure', day(-3), bad(`b${k}`))),
+    ...many(10, (k) => ev('session', day(3), { session_id: `a${k}` })),
+    ...many(7, (k) => ev('failure', day(3), bad(`a${k}`))),
+    // Ten sessions with no logged start (resumed, or started before the span) that only used the tool
+    // and got the hint. Before the promotion such a session logged nothing and was not counted.
+    ...many(10, (k) => told(`r${k}`, 3)).flat(),
+    // One more of them, told a day and a half after the change day began: before a 7-day window opens.
+    ...told('r-old', 1.5),
+  ].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  const rules = [hintOf('twg.keys', 'enforce', { issue: 'AB-0001', stateChanged: '2026-12-03' })];
+  const [row] = judge(log, { rules, issues: ISSUES, days: 7, now });
+  assert.deepEqual(row.change.before, { n: 4, sessions: 10, per100: 40 });
+  assert.deepEqual(row.change.after, { n: 7, sessions: 10, per100: 70 }, 'counted through their hints, the sessions after would be 21 and the rate 33.3: no rise');
+  assert.equal(row.change.rose, true);
+  assert.match(format([row]), /^ {2}ROSE per 100 sessions, 7 days before and 7 days after 2026-12-03 \(the day itself left out\): 40 -> 70 \(4 failures in 10 sessions, then 7 in 10\)$/m);
+  assert.equal(row.reached, 10, 'the delivery from before the window reached no agent in it');
+  assert.equal(judge(log, { rules, issues: ISSUES, days: 30, now })[0].reached, 11);
+});
+
 test('judge: rates are not compared, and no rise is flagged, when the days before reach back past the first logged session start', () => {
   const cut = Date.parse('2026-12-03');
   const now = cut + 9 * DAY;
@@ -597,6 +659,17 @@ test('report prints each hint\'s failure groups and its rates before and after p
   ]);
   // The rule list counts its four deliveries as hits, with the one match it logged while in shadow.
   assert.match(out.out, /^- twg\.keys \[enforce hint\] 5 hits in 4 sessions$/m);
+  h.done();
+});
+
+test('report judges a hint against an archived issue too', () => {
+  const h = home({ id: 'grep.tip', tools: ['Grep'], action: 'hint', issue: 'AB-0002', match: {}, message: 'Grep takes a regex.', cases: { fire: [{ input: { pattern: 'x' } }], pass: [{ tool: 'Glob', input: { pattern: '*' } }] } });
+  // Where `antibody archive` moves a fixed, quiet issue: its matcher stays, and search still reads it.
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'issues', 'archive'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'issues', 'archive', 'AB-0002.md'), formatIssue({ ...ISSUES[1], body: ISSUES[1].title }));
+  const out = cli(h.env, 'report').out;
+  assert.match(out, /^- grep\.tip \[enforce\] for AB-0002: reached 0 agents$/m, out);
+  assert.doesNotMatch(out, /no such issue/);
   h.done();
 });
 

@@ -209,9 +209,12 @@ async function pre(input) {
   // Hints come last, when everything above is settled, so a hint can never cost a refusal, an ask or
   // a rewrite. A refused call carries none and marks none: its text might not be shown, and the hint
   // would be spent. It comes with the agent's next matching call. A shadow hint is only logged, once
-  // per agent, where an enforced one would have been delivered.
+  // per agent, where an enforced one would have been delivered. A hint with no message has nothing to
+  // deliver: `rule add` refuses one, but a rule file written by hand gets here, and it must not spend
+  // its marker or log a delivery that said nothing.
   try {
-    const hints = real && hso.permissionDecision !== 'deny' ? res.hits.filter((h) => isHint(h) && firstUse(input, h.rule, h.shadow)) : [];
+    const worded = (h) => typeof h.message === 'string' && h.message.trim() !== '';
+    const hints = real && hso.permissionDecision !== 'deny' ? res.hits.filter((h) => isHint(h) && worded(h) && firstUse(input, h.rule, h.shadow)) : [];
     for (const h of hints) logHit(h, h.shadow ? 'shadow' : 'hint');
     const given = hints.filter((h) => !h.shadow);
     // Said and logged apart from a warn or rewrite on the same call, as the hint's own message.
