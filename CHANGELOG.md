@@ -11,6 +11,14 @@ Claude Code notices an update only when the version changes, so every release bu
   - **These don't:** `git log` after `git push`, `git -C wt log` after `git -C wt push`, `sed` on another file, `git status || exit 1` after `pnpm test || exit 1`.
 
   A failure no later call recovered from is asked about at Stop, as before. On a hand-labelled sample of 60 of the 728 recoveries logged up to 2026-12-07, this keeps 6 of 13 real recoveries and 3 of 42 false ones. Matching on equal heads keeps 7 and 8; matching on the first two words would have added about three false recoveries for each real one. Recovery counts in `antibody report`, `antibody friction` and field reports drop from this release, with no change in behaviour behind them.
+- **`core.confirm-bug-report` sees a bug report filed from inside a loop, an `if`, a group or a command substitution** ([#98](https://github.com/MichaelLeeHobbs/antibody/issues/98)). The rule read only the commands a call ran at its top level. So `for k in a b; do url=$(gh issue create --repo MichaelLeeHobbs/antibody ...); done` went through, and issues #57 to #67 were filed that way. It now reads every command a call runs. That covers:
+  - the body of a loop, an `if`, a `case` arm, a `{ }` group, a `( )` subshell or a function, and a PowerShell `foreach`, `ForEach-Object` or `if` block or `$x =` assignment;
+  - a script given to `sh -c`, `eval`, `cmd /c`, `pwsh -c` or `Invoke-Expression`;
+  - each `$(...)` and backtick substitution the shell would run, nested ones too;
+  - `gh` behind a wrapper such as `timeout` or `winpty`;
+  - `GH_REPO=MichaelLeeHobbs/antibody gh issue create`, `gh issue new`, and a write to `gh api repos/MichaelLeeHobbs/antibody/issues`.
+
+  Text that only mentions the command (in single quotes, a heredoc body or a comment) is still not read, and the plain forms it refused before are still refused.
 - **A `learned.md` line that doesn't cut its issue's failures is rewritten, then retired** ([#66](https://github.com/MichaelLeeHobbs/antibody/issues/66)). `learned.md` loads into every session, and some lines named failures that rose after the line landed. Now:
   - **A line carries the day it landed,** after its issue id: `(AB-0012, 2026-12-07)`. The issue's own fix date moves with every fix to it, so it can't say when the line came.
   - **`antibody friction` judges each dated line,** under the issue it names: that issue's failures per 100 sessions (of the kinds the issue counts, `slow` included when it names it) in the 7 days before and after the line landed, marked `NOT FALLING` when the rate didn't drop. A line less than 7 days old is "not judged yet"; one whose issue had no failures before has "nothing to fall from", and one with fewer than 3 on the two sides together is "too few to compare". A line goes on evidence it doesn't work, never on silence. Rates are per session, never per day.
