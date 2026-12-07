@@ -5,6 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { format, measure } from '../lib/friction.mjs';
+import { loadRules, verdictOf } from '../lib/rules.mjs';
 
 const DAY = 864e5;
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -59,18 +60,76 @@ function sample() {
   ].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
 }
 
+test('friction judges each learned.md line by its issue\'s failures per 100 sessions in the 7 days around its fix', () => {
+  const issueAt = (id, daysAgo, command) => ({ id, title: id, when: { tool: 'Bash', command }, fixedAt: new Date(NOW - daysAgo * DAY).toISOString() });
+  const issues = [issueAt('AB-0001', 10, '^alpha'), issueAt('AB-0002', 10, '^beta'), issueAt('AB-0003', 3, '^gamma')];
+  // Each line carries the day it landed; the issues' own fix dates are elsewhere and don't count.
+  issues.push({ id: 'AB-0004', title: 'slow', when: { tool: 'Bash', command: '^delta', kind: 'slow' }, fixedAt: new Date(NOW).toISOString() });
+  issues.push(issueAt('AB-0005', 10, '^eps'));
+  issues.push(issueAt('AB-0006', 10, '^zeta'));
+  issues.push(issueAt('AB-0007', 10, '^eta'));
+  const learned = '- Use alpha right. (AB-0001, 2026-11-26)\n- Use beta right. (AB-0002, 2026-11-26)\n- Use gamma right. (AB-0003, 2026-12-03)\n- Delta is slow. (AB-0004, 2026-11-26)\n- Eps is quiet. (AB-0005, 2026-11-26)\n- Zeta has no date. (AB-0006)\n- Eta is rare. (AB-0007, 2026-11-26)\n';
+  // Ten sessions a day on both sides, so the rates are per session; and session logging long before.
+  const log = [ev('session', 30, { session_id: 'p' })];
+  for (let d = 1; d <= 16; d++) for (let s = 0; s < 10; s++) log.push(ev('session', d + 0.5, { session_id: `d${d}s${s}` }));
+  // alpha: 6 failures before its fix, 1 after (fell). beta: 2 before, 4 after (didn't).
+  for (let k = 0; k < 6; k++) log.push(ev('failure', 13, { tool: 'Bash', command: 'alpha x', session_id: `d13s${k}` }));
+  log.push(ev('failure', 5, { tool: 'Bash', command: 'alpha y', session_id: 'd5s1' }));
+  for (let k = 0; k < 2; k++) log.push(ev('failure', 12, { tool: 'Bash', command: 'beta x', session_id: `d12s${k}` }));
+  for (let k = 0; k < 4; k++) log.push(ev('failure', 6, { tool: 'Bash', command: 'beta y', session_id: `d6s${k}` }));
+  for (let k = 0; k < 3; k++) log.push(ev('slow', 12, { tool: 'Bash', command: 'delta x', session_id: `d12s${k + 3}` }));
+  log.push(ev('slow', 6, { tool: 'Bash', command: 'delta y', session_id: 'd6s5' }));
+  // eta: one failure before and one after: too few to say the line failed, so it stays.
+  log.push(ev('failure', 12, { tool: 'Bash', command: 'eta x', session_id: 'd12s7' }), ev('failure', 6, { tool: 'Bash', command: 'eta y', session_id: 'd6s7' }));
+  log.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+  const m = measure(log, { issues, days: 14, now: NOW, learned });
+  const row = (id) => m.learned.issues.find((i) => i.id === id);
+  assert.equal(row('AB-0001').falling, true);
+  assert.equal(row('AB-0002').falling, false);
+  assert.deepEqual([row('AB-0002').before.n, row('AB-0002').after.n], [2, 4]);
+  assert.equal(row('AB-0003').pending, true);
+  const out = format(m);
+  assert.match(out, /AB-0002: [\s\S]*?\n {4}NOT FALLING per 100 sessions, 7 days before and after the line landed on 2026-11-26: /);
+  assert.match(out, /AB-0003: [\s\S]*?\n {4}line landed 2026-12-03: less than 7 days ago, not judged yet/);
+  // An issue about a slow command counts its slow calls; one with none before has nothing to fall from.
+  assert.deepEqual([row('AB-0004').before.n, row('AB-0004').after.n, row('AB-0004').falling], [3, 1, true]);
+  assert.equal(row('AB-0005').falling, null);
+  assert.match(out, /AB-0005: [\s\S]*?none before, so nothing to fall from/);
+  assert.match(out, /AB-0006: [\s\S]*?its line has no landing date/);
+  assert.equal(row('AB-0007').falling, null);
+  assert.match(out, /AB-0007: [\s\S]*?too few to compare/);
+  assert.equal((out.match(/NOT FALLING/g) || []).length, 1);
+});
+
+test('G1: each shape of logged stdin-hang refusal is still refused, or rewritten to a form that reads no stdin', async () => {
+  const { rules } = await loadRules({ packs: ['core', 'git-bash-windows'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: {} });
+  const shapes = ['cat > /dev/null; grep -n foo a.ts', 'cd src && cat > /dev/null; sed -n 1,5p a.ts', 'grep -n foo', 'cat > /dev/null', 'cat > out.txt; ls', 'cat > /dev/null; grep -n foo'];
+  const log = shapes.map((command) => ev('block', 1, { tool: 'Bash', command, session_id: 's1', rule: 'core.stdin-hang' }));
+  const m = measure(log, { rules, days: 7, now: NOW });
+  assert.deepEqual(m.g1, { refused: shapes.length, of: shapes.length });
+  // The ritual alone, or before a command that would hang anyway, is still refused.
+  assert.deepEqual(log.map((e) => verdictOf(e, rules)), ['rewrite:core.stdin-ritual', 'rewrite:core.stdin-ritual', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang']);
+  assert.match(format(m), /G1 logged stdin-hang refusals still refused, or rewritten to a form that reads no stdin: 6 of 6/);
+  // With core.stdin-hang in shadow nothing checks the rewritten command, so a rewrite doesn't count.
+  const { rules: shadowed } = await loadRules({ packs: ['core', 'git-bash-windows'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: { 'core.stdin-hang': 'shadow' } });
+  assert.deepEqual(measure(log, { rules: shadowed, days: 7, now: NOW }).g1, { refused: 0, of: shapes.length });
+});
+
 test('friction: every number comes out of the event log as the hill-climb defines it', () => {
   const m = measure(sample(), { rules: [denyBad], issues: [issue], days: 7, now: NOW });
   assert.equal(m.sessions, 4, 'sessions that only started count too');
   assert.equal(m.started, 4);
   assert.equal(m.covPartial, false, 'bookkeeping began before the window');
   assert.deepEqual(m.t1, { toSubagents: 1, of: 3 });
-  assert.deepEqual(m.t2, { soft: 1, notes: 3, per100: 25 });
+  assert.deepEqual(m.t2, { soft: 1, notes: 3, per100: 25, auto: 0 });
   assert.deepEqual(m.t3, { wrong: 2, of: 4, passNow: 1, disputed: 1 }, 'b1 passes today, b2 was disputed, b3 and b4 stand');
   assert.equal(m.t4.chars, 200 * 3 + 100 + 300 + 500 + 150);
   assert.equal(m.t4.perSession, 1650 / 4);
   assert.deepEqual(m.t4.what['stale-plan'], { n: 3, chars: 600 });
-  assert.deepEqual(m.t5, { refusals: 100, stopBlocks: 25, notes: 75 });
+  assert.deepEqual(m.t5, { refusals: 100, stopBlocks: 25, notes: 75, stopYield: { fixed: 0, of: 1 } }, 'the one Stop block listed f5, which got no fix note');
+  const fixedLog = [...sample(), ev('note', 1, { type: 'fix', after: 'f5', text: 'use curl y' })];
+  assert.deepEqual(measure(fixedLog, { rules: [denyBad], issues: [issue], days: 7, now: NOW }).t5.stopYield, { fixed: 1, of: 1 });
+  assert.match(format(m), /Stop blocks that got a fix note for a call they listed: 0 of 1/);
   assert.deepEqual(m.t6, { messages: 25, rewrites: 50 });
   assert.deepEqual(m.g1, { refused: 1, of: 2 }, 'G1 reads the whole log, not just the window');
   assert.deepEqual(m.g2, { recalled: 1, of: 2 });
@@ -144,12 +203,12 @@ test('the hook logs what it says, who it said it to, and every session start', (
     all.filter((e) => e.kind === 'said').map((e) => [e.what, e.chars, e.agent_id, e.rules ?? e.about ?? e.events]),
     [
       ['deny', deny.permissionDecisionReason.length, 'agent-7', ['core.stdin-hang']],
-      ['rewrite', rw.additionalContext.length, undefined, ['gbw.tail-short-multi']],
       ['failure', failed.additionalContext.length, undefined, failure.id],
       ['stop', stop.reason.length, undefined, [failure.id]],
     ],
-    'one said event per message, none for the call that got no message',
+    'one said event per message, none for the calls that got no message (a quiet rewrite is one)',
   );
+  assert.equal(rw.additionalContext, undefined);
   assert.equal(all.find((e) => e.kind === 'block').agent_id, 'agent-7', 'a rule hit names the subagent it stopped');
   assert.deepEqual(events(env).map((e) => e.kind), ['block', 'rewrite', 'failure'], 'the default view leaves bookkeeping out');
 
@@ -443,7 +502,8 @@ test('the agent type, a subagent start and learned.md change nothing a session i
   writeFileSync(join(after.env.ANTIBODY_HOME, 'learned.md'), LEARNED);
   const b = drive(after.env, { sub: { agent_type: 'Explore' }, spawned: true });
 
-  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'rewrite', 'failure', 'recovery', 'stall', 'stop'], 'the run says something at every step that can');
+  // No Stop block: the run's one failure recovered, and its recovery prompt already asked.
+  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'failure', 'recovery', 'stall'], 'the run says something at every step that can (its rewrite is a quiet one)');
   assert.deepEqual(b.said, a.said);
   assert.deepEqual(b.outs, a.outs);
   assert.equal(b.all.filter((e) => e.kind === 'agent').length, 2, 'the second run did log its subagent starts');
