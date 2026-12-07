@@ -11,7 +11,12 @@ import { PLUGIN_ROOT, config, ensureDir, inside, lastReview, learnedText, paths 
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
-const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+// Claude Code puts the plugin's bin/ on PATH for the Bash tool, so prompts say the short name (each
+// one is said in every session that hits it, and the full path was ~90 characters of it). Whether
+// PowerShell gets it depends on the version, and its shim drops a double quote inside a note, so a
+// PowerShell call is told the full form.
+const FULL_CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
+const cliFor = (tool) => (tool === 'PowerShell' ? FULL_CLI : 'antibody');
 
 const out = (o) => process.stdout.write(JSON.stringify(o));
 // An id as one plain file or folder name. A name of dots alone (".", "..") would be the folder
@@ -314,7 +319,7 @@ async function pre(input) {
     hso.permissionDecisionReason =
       `antibody ${res.reason}` +
       (res.decision === 'deny'
-        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
+        ? ` Take the alternative it names; don't reshape the ${shell ? 'command' : 'call'} to get past the check. If the rule is wrong for this case, say so with: ${cliFor(tool)} note "<why the rule is wrong>"`
         : '');
   }
   // Only a shell command is rewritten: no other tool's input is ever changed.
@@ -387,8 +392,8 @@ function failure(input) {
   if (found.length) lines.push(`Tracked files with that name: ${found.join(', ')}`);
   lines.push(
     hits.length
-      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${CLI} note ${ev.id} "<what did work>"`
-      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${CLI} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
+      ? `antibody logged this as event ${ev.id}. If the known fix didn't work, say so: ${cliFor(tool)} note ${ev.id} "<what did work>"`
+      : `antibody logged this as event ${ev.id}. Once you find what works, record it in one line: ${cliFor(tool)} note ${ev.id} "<the fix>". ${ANSWER_TYPES}`,
   );
   if (kind === 'timeout') lines.unshift('This call timed out. If it was waiting for input (a command with no file operand reads stdin), name the file or add `< /dev/null`.');
   out({ hookSpecificOutput: { hookEventName: 'PostToolUseFailure', additionalContext: tell(input, hits.length ? 'recall' : 'failure', lines.join('\n'), { about: ev.id, suggested: found.length || undefined }) } });
@@ -469,7 +474,7 @@ async function post(input) {
     if (ti.run_in_background) {
       const resp = typeof input.tool_response === 'string' ? input.tool_response : JSON.stringify(input.tool_response ?? '');
       const id = resp.match(BG_ID)?.[1];
-      if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
+      if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), tool, command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
     }
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
@@ -485,7 +490,7 @@ async function post(input) {
           context.push(tell(
             input,
             'recovery',
-            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${CLI} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
+            `antibody: that worked after event ${m.event} failed (\`${oneLine(m.command)}\`). Record the fix now, in one line: ${cliFor(tool)} note ${m.event} "<what changed>". ${ANSWER_TYPES}`,
             { about: m.event },
           ));
         }
@@ -503,7 +508,7 @@ async function post(input) {
       input,
       'stall',
       `antibody logged this stop as a possible stall (event ${ev.id}${bg ? `: \`${String(bg.command).slice(0, 120)}\`` : ''}). ` +
-        `If the task hung or misbehaved, record why in one line: ${CLI} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${CLI} note ${ev.id} --type intended "<why you stopped it>"`,
+        `If the task hung or misbehaved, record why in one line: ${cliFor(bg?.tool)} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${cliFor(bg?.tool)} note ${ev.id} --type intended "<why you stopped it>"`,
       { about: ev.id },
     ));
   }
@@ -542,11 +547,13 @@ function stop(input) {
   const open = evs.filter((e) => e.session_id === input.session_id && (e.agent_id || null) === agent && STOP_KINDS.has(e.kind) && e.ts > since && !shown.has(e.id) && !notes.has(e.id) && !known(e));
   writeFileSync(f, JSON.stringify({ checkedAt: now, shown: open.map((e) => e.id) }));
   if (!open.length) return;
-  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 100)}\`\n  ${CLI} note ${e.id} "<the fix>"`);
+  const lines = open.slice(0, STOP_LIST).map((e) => `- ${e.id} ${e.tool}: \`${oneLine(e.command ?? e.error, 80)}\``);
   if (open.length > STOP_LIST) lines.push(`- and ${open.length - STOP_LIST} more (antibody report lists them)`);
+  // One PowerShell call in the list and the full form, which works in either shell, is the safe one.
+  const cli = cliFor(open.some((e) => e.tool === 'PowerShell') ? 'PowerShell' : 'Bash');
   const reason =
-    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet. Answer each in one line before you finish: the fix, or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected).\n` +
-    `${lines.join('\n')}\nantibody asks once: it won't stop you again for these.`;
+    `antibody: ${open.length === 1 ? 'a failed call' : `${open.length} failed calls`} in this ${agent ? 'subagent' : 'session'} ${open.length === 1 ? 'has' : 'have'} no note yet:\n` +
+    `${lines.join('\n')}\nAnswer each in one line before you finish: ${cli} note <id> "<the fix>", or add --type test (a test, lint or typecheck run doing its job) or --type intended (expected). antibody asks once.`;
   // A Stop block forces one more turn, so each one is logged with the events it asked about.
   out({ decision: 'block', reason: tell(input, 'stop', reason, { events: open.map((e) => e.id) }) });
 }
