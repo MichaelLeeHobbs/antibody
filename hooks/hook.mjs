@@ -1,10 +1,12 @@
 // antibody's one hook entry point, for SessionStart, SubagentStart, PreToolUse, PostToolUse,
 // PostToolUseFailure, Stop and SubagentStop.
 // It must never break a session: every error is swallowed and the hook exits 0, which lets the
-// call through.
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+// call through. A crash of antibody's own is recorded first, as an `error` event (crashed()).
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+// Imported before the try that records a crash: recording needs it (and lib/events.mjs), so a
+// release that can't import either can't record anything. The CLI imports both and fails loudly.
 import { PLUGIN_ROOT, config, ensureDir, lastReview, learnedText, paths } from '../lib/config.mjs';
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
@@ -22,6 +24,90 @@ function stateFile(...parts) {
   return join(dir, parts[parts.length - 1]);
 }
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+
+// What a crash's message keeps: quoted strings, anything that looks like a path and long numbers are
+// cut, since they can name a person's folders, files or data, and a number can change on every call.
+// A quote runs to its close or to the end of the text. A path may hold spaces: after its first word
+// it goes on over up to two plain words when a word with a separator follows ("C:/Users/Alice Smith
+// Jones/app"), and any other word holding a separator is a path too. Every scan is linear and the
+// text is cut short first: this runs inside the hook, on errors that can be megabytes long.
+const QUOTED = /"[^"]*(?:"|$)|(?<![A-Za-z0-9])'[^']*(?:'|$)|`[^`]*(?:`|$)/g;
+const PATHLIKE = /(?:\b[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/]|(?<![\w.~-])[\\/](?=[^\s\\/]))[^\s"'`]{0,300}(?:(?: [^\s"'`\\/]{1,100}){0,2} [^\s"'`\\/]{0,100}[\\/][^\s"'`]{0,300}){0,20}/g;
+const SLASHED = /(?<!\S)\S*[\\/]\S*/g;
+const bare = (text) => String(text).slice(0, 4000).replace(QUOTED, '<quoted>').replace(PATHLIKE, '<path>').replace(SLASHED, '<path>').replace(/\d{4,}/g, '<n>').replace(/\s+/g, ' ').trim().slice(0, 300);
+// The first stack line inside the plugin's own folder, as `lib/rules.mjs:311`: a person's own file
+// further up the stack (a guard's helper) may sit under a folder named lib too. Stack lines name
+// files as file:/// URLs, or as paths; either spelling of either root counts, in any case.
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+let frameRe;
+function frameOf(err, message) {
+  const stack = typeof err?.stack === 'string' ? err.stack : '';
+  if (!frameRe) {
+    const roots = [...new Set([PLUGIN_ROOT, dirname(dirname(fileURLToPath(import.meta.url)))])].flatMap((r) => [pathToFileURL(r).href, r]);
+    const spelled = roots.map((r) => r.replace(/[\\/]+$/, '').split(/[\\/]+/).map(escapeRe).join('[\\\\/]+'));
+    frameRe = new RegExp(`(?:${spelled.join('|')})[\\\\/]+((?:hooks|lib|bin)[\\\\/][\\w.-]{1,80}|packs[\\\\/][\\w.-]{1,80}[\\\\/][\\w.-]{1,80}):(\\d{1,7})`, 'i');
+  }
+  // The stack starts with the message, which could hold a line that only looks like a frame. It is
+  // found by the message, not by the name, which can change after the stack was taken.
+  const cut = typeof message === 'string' && message ? stack.indexOf(message) : -1;
+  const rest = cut >= 0 ? stack.slice(cut + message.length) : stack;
+  for (const line of rest.split('\n', 100)) {
+    if (!/^\s{0,16}at /.test(line)) continue;
+    const m = line.slice(0, 2000).match(frameRe);
+    if (m) return `${m[1].replace(/\\/g, '/')}:${m[2]}`;
+  }
+  return undefined;
+}
+// append() swallows a failed write, so whether a line landed is read back from the end of the log.
+function inLog(id) {
+  const fd = openSync(paths().events, 'r');
+  try {
+    const size = fstatSync(fd).size;
+    const n = Math.min(size, 65536);
+    const buf = Buffer.alloc(n);
+    readSync(fd, buf, 0, n, size - n);
+    return buf.toString('utf8').includes(id);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+let input;
+let event;
+
+// One `error` event for a crash of antibody's own, at most once a day per crash: a hook that crashes
+// on every call would otherwise write a line per call. It holds what failed and where in the plugin,
+// never the call's input, the working folder or anything a session wrote. It runs only after
+// something went wrong, and nothing in it can throw: with a state folder that can't be written,
+// nothing is recorded, and a day marker whose event didn't reach the log is taken back. `parse`: the
+// hook's input couldn't be read, and that error's message quotes the input, so only its name is
+// kept; so is a JSON parse error's anywhere else, whose message quotes what was parsed.
+async function crashed(err, { parse = false } = {}) {
+  let marker;
+  try {
+    if (process.env.ANTIBODY_DRY_RUN) return;
+    const get = (f) => { try { return f(); } catch { return undefined; } };
+    const word = (v, n) => (typeof v === 'string' && v ? v.slice(0, n) : undefined);
+    const name = get(() => (typeof err?.name === 'string' && /^[\w$.-]{1,60}$/.test(err.name) ? err.name : undefined)) ?? typeof err;
+    const code = get(() => (Number.isInteger(err.code) || (typeof err.code === 'string' && /^[\w.-]{1,60}$/.test(err.code)) ? err.code : undefined));
+    const raw = get(() => (err instanceof Error || typeof err?.message === 'string' ? err.message : undefined));
+    const text = get(() => String(raw ?? err)) ?? '';
+    const message = parse || (name === 'SyntaxError' && /JSON/.test(text)) ? name : bare(text);
+    const frame = get(() => frameOf(err, raw));
+    const { append } = await import('../lib/events.mjs');
+    const { createHash } = await import('node:crypto');
+    const version = await import('../lib/update.mjs').then((m) => m.installedVersion(), () => undefined);
+    // Digits are left out of the key, so a crash that names a time or an offset is still one crash.
+    const key = createHash('sha1').update(JSON.stringify([(message || '').replace(/\d+/g, '#'), frame ?? null])).digest('hex').slice(0, 16);
+    const f = stateFile('errors', `${new Date().toISOString().slice(0, 10)}-${key}`);
+    closeSync(openSync(f, 'wx'));
+    marker = f;
+    const e = append({ kind: 'error', session_id: word(input?.session_id, 200), hook: word(event, 60), tool: word(input?.tool_name, 200), name, code, message: message || undefined, frame, version: word(version, 40) });
+    if (!inLog(e.id)) throw new Error('not logged');
+  } catch {
+    if (marker) try { rmSync(marker, { force: true }); } catch {}
+  }
+}
 
 // The tools index (state/tools.json): a pattern for every tool that a rule in effect names, so a
 // pre-call for any other tool leaves right here, before the rules and the rest of this file's
@@ -47,12 +133,13 @@ function rulesStamp() {
   return { stamp: JSON.stringify([...shipped, ...local]), newest: Math.max(...local.map((r) => r[2])) };
 }
 
-let input;
-let event;
 try {
   input = JSON.parse(readFileSync(0, 'utf8') || '{}');
   event = input.hook_event_name || process.argv[2];
-} catch {
+} catch (e) {
+  input = {};
+  event = process.argv[2];
+  await crashed(e, { parse: true });
   process.exit(0);
 }
 // Set when the index was looked at and not believed: the stamp to write it under. It is taken before
@@ -71,15 +158,34 @@ if (event === 'PreToolUse' && typeof input.tool_name === 'string' && !ALWAYS.has
   } catch {}
 }
 
-// Loaded after that exit, so it costs little more than Node starting.
-const { spawn } = await import('node:child_process');
-const { createHash } = await import('node:crypto');
-const { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead } = await import('../lib/events.mjs');
-const { evaluate, loadRules, makeContext, namedInput, toolIndex } = await import('../lib/rules.mjs');
-const { findMatches, listIssues } = await import('../lib/issues.mjs');
-const { dialectFor, stages } = await import('../lib/shell.mjs');
-const { MISSING, suggest } = await import('../lib/suggest.mjs');
-const { checkEnabled, due, mayTell, notice, whatsNew } = await import('../lib/update.mjs');
+// Loaded after that exit, so it costs little more than Node starting. A release whose files fail to
+// import is recorded like any other crash.
+let modules;
+try {
+  modules = await Promise.all([
+    import('node:child_process'),
+    import('node:crypto'),
+    import('../lib/events.mjs'),
+    import('../lib/rules.mjs'),
+    import('../lib/issues.mjs'),
+    import('../lib/shell.mjs'),
+    import('../lib/suggest.mjs'),
+    import('../lib/update.mjs'),
+  ]);
+} catch (e) {
+  await crashed(e);
+  process.exit(0);
+}
+const [
+  { spawn },
+  { createHash },
+  { append, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead },
+  { evaluate, loadRules, makeContext, namedInput, toolIndex },
+  { findMatches, listIssues },
+  { dialectFor, stages },
+  { MISSING, suggest },
+  { checkEnabled, due, mayTell, notice, whatsNew },
+] = modules;
 
 // A call's id: the hook's tool_use_id, or a hash of what was called.
 const callId = (input) => safe(input.tool_use_id || createHash('sha1').update(JSON.stringify([input.tool_name, input.tool_input])).digest('hex').slice(0, 16));
@@ -114,12 +220,13 @@ function startedAt(input) {
   }
 }
 
-// Old markers are swept now and then: those of calls that never reported back, and the hint markers
-// of agents that are long gone (a folder's time is that of its newest marker).
+// Old markers are swept now and then: those of calls that never reported back, the hint markers of
+// agents that are long gone (a folder's time is that of its newest marker), and the day markers of
+// recorded crashes.
 function sweep() {
   if (Math.random() > 0.05) return;
   const old = Date.now() - 2 * 864e5;
-  for (const sub of ['calls', 'hints']) {
+  for (const sub of ['calls', 'hints', 'errors']) {
     try {
       const dir = join(paths().state, sub);
       for (const f of readdirSync(dir)) {
@@ -225,7 +332,9 @@ async function pre(input) {
     // it is and which rule sent it: with no lead-in it reads as part of the tool's own result.
     const hint = tell(input, 'hint', given.map((h) => `antibody hint [${h.rule.id}]: ${h.message}`).join('\n'), { rules: given.map((h) => h.rule.id) });
     if (hint) hso.additionalContext = [hso.additionalContext, hint].filter(Boolean).join('\n');
-  } catch {}
+  } catch (e) {
+    await crashed(e);
+  }
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });
 }
 
@@ -398,7 +507,9 @@ async function post(input) {
       const mod = await import(pathToFileURL(f).href);
       const msg = await mod.default?.(input);
       if (msg) context.push(tell(input, 'pack', msg, { pack: name }));
-    } catch {}
+    } catch (e) {
+      await crashed(e);
+    }
   }
   if (context.length) out({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context.join('\n') } });
 }
@@ -496,7 +607,7 @@ try {
   else if (event === 'PostToolUseFailure') failure(input);
   else if (event === 'PostToolUse') await post(input);
   else if (event === 'Stop' || event === 'SubagentStop') stop(input);
-} catch {
-  // never let antibody break a session
+} catch (e) {
+  await crashed(e);
 }
 process.exit(0);

@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, scrub, signature } from '../lib/events.mjs';
-import { friction } from '../lib/friction.mjs';
+import { crashes, friction } from '../lib/friction.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
@@ -331,6 +331,11 @@ async function main() {
         if (i === 0) warn(`the newest review run (${r.date}) ${what}: ${fix}. See ${CLI} schedule${forBug ? '' : `; transcript: ${r.file}`}`);
         else say(`note  an earlier review run (${r.date}) ${what}`);
       });
+      const crash = crashes(readEvents({ since: days(8), keep: (l) => l.includes('"kind":"error"') }), { days: 7 });
+      if (crash.newest) {
+        const c = crash.newest;
+        warn(`antibody's own hook crashed ${crash.distinct} way(s) on ${crash.days} of the last 7 days (each time it let the call through). Newest: ${[...new Set([c.name, c.message || '(no message)'].filter(Boolean))].join(': ')}${c.frame ? ` (${c.frame})` : ''}. That's a bug in antibody, not in your work: /antibody:bug reports it (event ${c.id}).`);
+      }
       const have = installedVersion();
       const u = readState();
       if (!checkEnabled()) say(`note  antibody ${have}; the daily update check is off`);
