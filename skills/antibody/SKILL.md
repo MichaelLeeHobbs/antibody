@@ -5,13 +5,14 @@ description: How to work with antibody's hook messages. Use when a tool call fai
 
 # Working with antibody
 
-antibody watches tool calls. It logs failures, stalls and blocks by itself. Before a shell command runs, it may block it, ask the person about it, or quietly rewrite it. After a failure, it hands back the known fix if there is one. You don't need to keep any log yourself.
+antibody watches tool calls. It logs failures, stalls and blocks by itself. Before a tool call runs (a shell command, a file write, a search, an Agent or MCP call), it may block it or ask the person about it, and it may quietly rewrite a shell command. After a failure, it hands back the known fix if there is one. You don't need to keep any log yourself.
 
 ## When antibody speaks
 
 - **A call was blocked.** The message names the right form, so use it. Don't reshape the command to slip past the check. If the rule is wrong for this case, say so in one line with the note command from the message, then do the task another way.
 - **antibody says a call is for the person, and leaves it to Claude Code's permission checks (auto mode).** Go ahead only if the person asked for it or approved it in this conversation; otherwise stop and ask them.
 - **A call was rewritten.** The context says what changed (for example `tail -5 a b` became `tail -n 5 a b`). The rewritten command is what ran.
+- **A tool result came with a hint.** A hint is something antibody learned about the tool or command you just used. It arrives with the result of your first such call, so apply it to the calls after that one. It comes once in a session or subagent, so keep it in mind: antibody won't repeat it.
 - **A failure came back with "Known issue AB-…".** Try that fix first. If it doesn't work, note what did.
 - **You stopped a task and antibody logged a possible stall.** If the task hung or misbehaved, note why it hung. If you stopped it on purpose, note it with `--type intended`.
 - **Your task list hasn't changed while you committed, pushed, opened a PR or moved a card.** The person checks progress on that list. Update it so it shows the step you are on; if it already does, carry on.

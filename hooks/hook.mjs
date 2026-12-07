@@ -2,7 +2,7 @@
 // PostToolUseFailure, Stop and SubagentStop.
 // It must never break a session: every error is swallowed and the hook exits 0, which lets the
 // call through.
-import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { PLUGIN_ROOT, config, ensureDir, lastReview, learnedText, paths } from '../lib/config.mjs';
@@ -105,17 +105,33 @@ function startedAt(input) {
   return m ? m.ts : null;
 }
 
-// Old markers (from calls that never reported back) are swept now and then.
+// Old markers are swept now and then: those of calls that never reported back, and the hint markers
+// of agents that are long gone (a folder's time is that of its newest marker).
 function sweep() {
+  if (Math.random() > 0.05) return;
+  const old = Date.now() - 2 * 864e5;
+  for (const sub of ['calls', 'hints']) {
+    try {
+      const dir = join(paths().state, sub);
+      for (const f of readdirSync(dir)) {
+        const p = join(dir, f);
+        if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+      }
+    } catch {}
+  }
+}
+
+// A hint is delivered once per agent. Its marker is one file per agent and rule (a shadow hint has
+// its own, so a promoted hint still comes), created exclusively: parallel calls from one agent start
+// parallel hook processes, and only the one whose create succeeds delivers. Any error here, a marker
+// that exists or a folder that can't be written, means "not on this call" and nothing more.
+function firstUse(input, rule, shadow) {
   try {
-    const dir = join(paths().state, 'calls');
-    if (!existsSync(dir) || Math.random() > 0.05) return;
-    const old = Date.now() - 2 * 864e5;
-    for (const f of readdirSync(dir)) {
-      const p = join(dir, f);
-      if (statSync(p).mtimeMs < old) rmSync(p, { force: true });
-    }
-  } catch {}
+    closeSync(openSync(stateFile('hints', who(input), safe(rule.id) + (shadow ? '~shadow' : '')), 'wx'));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // An ask reaches a person only in the modes where Claude Code prompts. Auto mode has its own
@@ -141,14 +157,15 @@ async function pre(input) {
   const mode = input.permission_mode;
   const noPerson = res.decision === 'ask' && unattended(mode);
   const stepAside = res.decision === 'ask' && mode === 'auto';
+  // What a hit keeps of the input: a shell call's command (ctx.command is null on any other tool),
+  // the file path of a file-write call or for a rule that matches on it, and the fields the
+  // rule's match names. Nothing else: another tool's input can hold anything.
+  const fileOf = (h) => (WRITERS.has(tool) || h.rule.match?.filePath ? ctx.filePath || undefined : undefined);
+  const logHit = (h, kind) => log(input, { kind, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file: fileOf(h), input: namedInput(h.rule, ctx.input), message: h.message, to: h.command });
+  const isHint = (h) => h.action === 'hint';
   if (real) {
-    for (const h of res.hits) {
-      const kind = h.shadow ? 'shadow' : h.action === 'deny' || (h.action === 'ask' && noPerson) ? 'block' : h.action === 'ask' && stepAside ? 'warn' : h.action;
-      // What a hit keeps of the input: a shell call's command (ctx.command is null on any other tool),
-      // the file path of a file-write call or for a rule that matches on it, and the fields the
-      // rule's match names. Nothing else: another tool's input can hold anything.
-      const file = WRITERS.has(tool) || h.rule.match?.filePath ? ctx.filePath || undefined : undefined;
-      log(input, { kind, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file, input: namedInput(h.rule, ctx.input), message: h.message, to: h.command });
+    for (const h of res.hits.filter((x) => !isHint(x))) {
+      logHit(h, h.shadow ? 'shadow' : h.action === 'deny' || (h.action === 'ask' && noPerson) ? 'block' : h.action === 'ask' && stepAside ? 'warn' : h.action);
     }
   }
   const hso = { hookEventName: 'PreToolUse' };
@@ -174,7 +191,19 @@ async function pre(input) {
   if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
   if (notes.length) hso.additionalContext = notes.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
-  tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow).map((h) => h.rule.id))] });
+  tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
+  // Hints come last, when everything above is settled, so a hint can never cost a refusal, an ask or
+  // a rewrite. A refused call carries none and marks none: its text might not be shown, and the hint
+  // would be spent. It comes with the agent's next matching call. A shadow hint is only logged, once
+  // per agent, where an enforced one would have been delivered.
+  try {
+    const hints = real && hso.permissionDecision !== 'deny' ? res.hits.filter((h) => isHint(h) && firstUse(input, h.rule, h.shadow)) : [];
+    for (const h of hints) logHit(h, h.shadow ? 'shadow' : 'hint');
+    const given = hints.filter((h) => !h.shadow);
+    // Said and logged apart from a warn or rewrite on the same call, as the hint's own message.
+    const hint = tell(input, 'hint', given.map((h) => h.message).join('\n'), { rules: given.map((h) => h.rule.id) });
+    if (hint) hso.additionalContext = [hso.additionalContext, hint].filter(Boolean).join('\n');
+  } catch {}
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });
 }
 
@@ -397,6 +426,13 @@ function reviewNotice(now = Date.now()) {
 // runs in its own process, at most once a day, so a slow network never holds up the session; what it
 // finds shows at the next start.
 function sessionStart(input) {
+  // After a compaction or a clear, Claude Code loads CLAUDE.md again but not what a hook said earlier,
+  // so the session's hints must come again: its own markers go (a subagent's context is not the one
+  // that changed, so its markers stay). Nothing else happens at such a start.
+  if (input.source === 'compact' || input.source === 'clear') {
+    if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', safe(input.session_id)), { recursive: true, force: true }); } catch {}
+    return;
+  }
   const msgs = [whatsNew()];
   if (checkEnabled()) {
     if (due()) spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'update-check', '--quiet'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();

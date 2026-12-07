@@ -269,7 +269,7 @@ test('every rule the README shows is one rule add would take: known keys, a fire
   // Other json blocks in the README are settings and issue snippets, some of them not whole JSON.
   const json = (text) => { try { return JSON.parse(text); } catch { return {}; } };
   const shown = [...readFileSync(join(ROOT, 'README.md'), 'utf8').matchAll(/```json\r?\n([\s\S]*?)\r?\n```/g)].map((x) => json(x[1])).filter((x) => x.id && x.match);
-  assert.deepEqual(shown.map((r) => r.id), ['mycli.show-positional', 'grep.whole-node-modules']);
+  assert.deepEqual(shown.map((r) => r.id), ['mycli.show-positional', 'grep.whole-node-modules', 'mycli.ids-positional']);
   for (const r of shown) {
     assert.deepEqual(vet(r), [], r.id);
     assert.ok(r.cases.fire.length && r.cases.pass.length, r.id);
