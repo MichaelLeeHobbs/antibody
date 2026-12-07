@@ -7,7 +7,7 @@ import { ROOT, call, cli, hook, tempHome } from './helpers.mjs';
 const h = tempHome();
 process.env.ANTIBODY_HOME = h.env.ANTIBODY_HOME;
 process.env.CLAUDE_CONFIG_DIR = h.env.CLAUDE_CONFIG_DIR;
-const { ACTIONS, MATCH_KEYS, SCOPE_KEYS, compile, evaluate, loadRules, makeContext, testRule, toolIndex, verdictOf, vet } = await import('../lib/rules.mjs');
+const { ACTIONS, MATCH_KEYS, SCOPE_KEYS, caseContext, compile, evaluate, loadRules, makeContext, testRule, toolIndex, verdictOf, vet } = await import('../lib/rules.mjs');
 
 // Pin the platform so OS-scoped rules behave the same on every CI runner.
 const ctx = (command, tool = 'Bash', extra = {}) => makeContext({ tool, input: { command }, cwd: '/repo', platform: 'linux', ...extra });
@@ -315,5 +315,111 @@ test('replay: a non-shell rule shows as a changed verdict, judged with the logge
   const plain = cli(t.env, 'replay').out;
   assert.match(plain, /replay: 3 distinct calls/);
   assert.match(plain, /^\s+1 {2}deny:grep\.node-modules$/m);
+  t.done();
+});
+
+test('only a shell tool has a command: on any other tool a command field is an input field, and nothing is rewritten', () => {
+  const mcp = (command) => on('mcp__x__start_process', { command, timeout_ms: 1000 });
+  const bash = (command) => on('Bash', { command });
+  assert.equal(mcp('twg get x --json').command, null);
+  assert.deepEqual(mcp('twg get x --json').stages, []);
+  assert.equal(mcp('twg get x --json').input.command, 'twg get x --json');
+
+  // Rules written for shell commands, `*` ones included, stay on Bash and PowerShell.
+  const deny = compile({ id: 't.star-deny', tools: ['*'], match: { name: 'twg', hasFlag: '--json' }, message: 'm' });
+  const whole = compile({ id: 't.star-whole', tools: ['*'], action: 'ask', match: { whole: '^twg' }, message: 'm' });
+  const rewrite = compile({ id: 't.star-rw', tools: ['*'], action: 'rewrite', match: { name: 'twg', hasFlag: '--json' }, rewrite: { dropFlag: '--json', keepValue: true }, message: 'm' });
+  for (const r of [deny, whole]) {
+    assert.equal(decides(r, mcp('twg get x --json')), null, r.id);
+    assert.equal(decides(r, bash('twg get x --json')), r.action, r.id);
+    assert.equal(decides(r, on('PowerShell', { command: 'twg get x --json' })), r.action, r.id);
+  }
+  const untouched = { decision: null, reason: null, command: null, notes: [], hits: [] };
+  assert.deepEqual(evaluate(mcp('twg get x --json'), [rewrite]), untouched);
+  assert.deepEqual(evaluate(mcp('twg get x --json'), [{ ...rewrite, state: 'shadow' }]), untouched, 'a shadow rewrite reports nothing it could not do');
+  assert.equal(evaluate(bash('twg get x --json'), [rewrite]).command, 'twg get x');
+
+  // Code that returns a rewrite changes nothing on another tool either, whatever its own action.
+  const returnsRewrite = (action, state = 'enforce') => compile({ id: `t.code-${action}`, tools: ['*'], action, state, check: () => ({ action: 'rewrite', command: 'injected', message: 'm' }) });
+  for (const tool of ['Grep', 'Write', 'mcp__x__start_process']) {
+    for (const r of [returnsRewrite('rewrite'), returnsRewrite('rewrite', 'shadow'), returnsRewrite('deny')]) assert.deepEqual(evaluate(on(tool, { pattern: 'x', command: 'ls' }), [r]), untouched, `${tool} ${r.id} ${r.state}`);
+  }
+  assert.equal(evaluate(bash('ls'), [returnsRewrite('rewrite')]).command, 'injected');
+
+  // The field is matched by name, like any other.
+  const byInput = compile({ id: 't.proc', tools: ['mcp__*__start_process'], match: { input: { command: '^twg\\b' } }, message: 'm' });
+  assert.equal(decides(byInput, mcp('twg get x')), 'deny');
+  assert.equal(decides(byInput, mcp('ls')), null);
+  // And whatever it holds, an empty match fires on every call and an input match on its own fields.
+  const every = compile({ id: 't.every', tools: ['mcp__*__start_process'], action: 'ask', match: {}, message: 'm' });
+  const timed = compile({ id: 't.timed', tools: ['mcp__*__start_process'], action: 'ask', match: { input: { timeout_ms: '^1000$' } }, message: 'm' });
+  for (const command of ['ls', '  ', '# c', '', 'a | b']) for (const r of [every, timed]) assert.equal(decides(r, mcp(command)), 'ask', `${r.id} on ${JSON.stringify(command)}`);
+
+  // So a case that gives a command runs on the rule's first shell tool, wherever that sits in `tools`.
+  const mixed = compile({ id: 't.mixed', tools: ['Write', 'PowerShell', 'Bash'], match: { name: 'rm' }, message: 'm', cases: { fire: ['rm x', { command: 'rm y' }], pass: ['ls', { file_path: '/repo/rm' }] } });
+  assert.deepEqual(testRule(mixed), []);
+  assert.deepEqual(['rm x', { command: 'rm y' }, { file_path: '/repo/rm' }, { input: { content: 'x' } }, { tool: 'Bash', command: 'rm z' }].map((c) => caseContext(mixed, c).tool), ['PowerShell', 'PowerShell', 'Write', 'Write', 'Bash']);
+  assert.equal(caseContext(compile({ id: 't.w', tools: ['Write', '*'], match: {} }), 'ls').tool, 'Bash');
+});
+
+test('vet names a match that is no object, a tools list that is empty or holds no tool name, and an agent scope that is no string', () => {
+  const base = { id: 'v', tools: ['Grep'], match: { input: { path: 'x' } }, message: 'm' };
+  const one = (rule, re) => { const p = vet(rule); assert.equal(p.length, 1, JSON.stringify(p)); assert.match(p[0], re); };
+  one({ ...base, match: 'path' }, /"match".*"path"/);
+  one({ ...base, match: ['path'] }, /"match".*\["path"\]/);
+  one({ ...base, match: 5 }, /"match".*5/);
+  one({ ...base, tools: [] }, /"tools" is empty/);
+  one({ ...base, tools: [5] }, /"tools".*5/);
+  one({ ...base, tools: ['Grep', null] }, /"tools".*null/);
+  one({ ...base, tools: [''] }, /"tools".*""/);
+  one({ ...base, scope: { agent: 5 } }, /scope key "agent".*5/);
+  one({ ...base, scope: { agent: ['main'] } }, /scope key "agent".*\["main"\]/);
+  assert.deepEqual(vet({ ...base, tools: 'Grep', scope: { agent: 'main' } }), [], 'one tool may be given as a string');
+});
+
+test('testRule runs any rule file without throwing: a rule it cannot place fails its fire cases', () => {
+  const cases = { fire: [{ input: { path: 'x' } }], pass: ['ls'] };
+  for (const tools of [[], [5], [null], [undefined]]) {
+    const r = compile({ id: 't.odd', tools, match: {}, message: 'm', cases });
+    assert.deepEqual(testRule(r).map((f) => [f.want, f.got]), [['fire', 'pass']], JSON.stringify(tools));
+    assert.equal(evaluate(on('Bash', { command: 'ls' }), [r, compile({ id: 't.ls', match: { name: 'ls' }, message: 'm' })]).decision, 'deny', 'and the rules beside it still act');
+  }
+  const junk = compile({ id: 't.junk', match: { name: 'ls' }, message: 'm', cases: { fire: [null, 5], pass: [null] } });
+  assert.deepEqual(testRule(junk).map((f) => f.want), ['fire', 'fire']);
+});
+
+test('antibody test marks a rule it cannot run as failing and still prints its summary', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  mkdirSync(join(t.env.ANTIBODY_HOME, 'rules'), { recursive: true });
+  const cases = { fire: [{ input: { path: 'x' } }], pass: ['ls'] };
+  ruleFile(join(t.env.ANTIBODY_HOME, 'rules'), 'odd.json', [
+    { id: 'odd.no-tools', tools: [], match: {}, message: 'm', cases },
+    { id: 'odd.number', tools: [5], match: {}, message: 'm', cases },
+    { id: 'odd.null', tools: [null], match: {}, message: 'm', cases },
+    { id: 'fine.ls', match: { name: 'ls', hasFlag: '-R' }, message: 'm', cases: { fire: ['ls -R'], pass: ['ls'] } },
+  ]);
+  const r = cli(t.env, 'test');
+  assert.equal(r.code, 1);
+  assert.equal(r.err, '', 'no stack');
+  for (const id of ['odd.no-tools', 'odd.number', 'odd.null']) assert.match(r.out, new RegExp(`^FAIL  ${id.replace('.', '\\.')}  `, 'm'));
+  assert.match(r.out, /^ok {4}fine\.ls {2}/m);
+  assert.match(r.out, /^\d+ rules, 3 failing$/m);
+  // The same file leaves the rules beside it working in the hook.
+  assert.equal(hook(t.env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'ls -R' }) }).permissionDecision, 'deny');
+  assert.equal(hook(t.env, { hook_event_name: 'PreToolUse', ...call('Grep', { pattern: 'x', path: 'x' }) }), null);
+  t.done();
+});
+
+test('a case\'s input.command reaches the rule: a rule on an MCP tool\'s command passes rule add and denies live', () => {
+  const t = tempHome();
+  cli(t.env, 'init');
+  const f = ruleFile(t.dir, 'proc.json', { id: 'proc.no-twg', tools: ['mcp__*__start_process'], match: { input: { command: '^twg\\b' } }, message: 'm', cases: { fire: [{ input: { command: 'twg get x', timeout_ms: 1000 } }], pass: [{ input: { command: 'ls', timeout_ms: 1000 } }, { input: { timeout_ms: 1000 } }] } });
+  const add = cli(t.env, 'rule', 'add', f);
+  assert.equal(add.code, 0, add.err);
+  assert.match(cli(t.env, 'rule', 'promote', 'proc.no-twg').out, /shadow -> enforce/);
+  const start = (command) => hook(t.env, { hook_event_name: 'PreToolUse', ...call('mcp__x__start_process', { command, timeout_ms: 1000 }) });
+  assert.equal(start('twg get x').permissionDecision, 'deny');
+  assert.equal(start('ls'), null);
   t.done();
 });

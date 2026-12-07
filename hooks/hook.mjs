@@ -27,15 +27,16 @@ const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } ca
 // a file that can't be read, other rule files) falls through to loading the rules, and pre() then
 // writes it again. Shell and file-write calls never leave early: the rules that guard antibody's own
 // files run on them, and nothing written into the state folder may switch those off.
-const ALWAYS = new Set([...SHELLS, 'Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const WRITERS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit']);
+const ALWAYS = new Set([...SHELLS, ...WRITERS]);
 // On a file system with a coarse clock, two edits close together can leave a rule file's size and
 // time as they were. So an index is believed only if the rules behind it were read this long after
 // the newest change to a rule file in the data folder.
 const SETTLE_MS = 2000;
 const ls = (dir, ext = '') => { try { return readdirSync(dir).filter((f) => f.endsWith(ext)).sort().map((f) => join(dir, f)); } catch { return []; } };
-// What the rules load from: the plugin (its version and packs), config.json (packs and rule states),
-// local rules and guards. A folder's own time doesn't change when a file in it is edited in place,
-// so each file is listed with its size and time.
+// The files the rules are read from: the plugin (its version and packs), config.json (packs and rule
+// states), local rules and guards, but not what a guard imports. A folder's own time doesn't change
+// when a file in it is edited in place, so each file is listed with its size and time.
 function rulesStamp() {
   const p = paths();
   const row = (f) => { try { const s = statSync(f); return [f, s.size, s.mtimeMs]; } catch { return [f, -1, 0]; } };
@@ -143,8 +144,11 @@ async function pre(input) {
   if (real) {
     for (const h of res.hits) {
       const kind = h.shadow ? 'shadow' : h.action === 'deny' || (h.action === 'ask' && noPerson) ? 'block' : h.action === 'ask' && stepAside ? 'warn' : h.action;
-      // Of the input, only the command, the file path and the fields the rule's match names are kept.
-      log(input, { kind, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file: ctx.filePath || undefined, input: namedInput(h.rule, ctx.input), message: h.message, to: h.command });
+      // What a hit keeps of the input: a shell call's command (ctx.command is null on any other tool),
+      // the file path of a file-write call or for a rule that matches on it, and the fields the
+      // rule's match names. Nothing else: another tool's input can hold anything.
+      const file = WRITERS.has(tool) || h.rule.match?.filePath ? ctx.filePath || undefined : undefined;
+      log(input, { kind, cwd: input.cwd, tool, rule: h.rule.id, action: h.action, mode, command: h.from ?? ctx.command, file, input: namedInput(h.rule, ctx.input), message: h.message, to: h.command });
     }
   }
   const hso = { hookEventName: 'PreToolUse' };
@@ -163,9 +167,11 @@ async function pre(input) {
         ? ` Take the alternative it names; don't reshape the command to get past the check. If the rule is wrong for this case, say so with: ${CLI} note "<why the rule is wrong>"`
         : '');
   }
-  if (res.command && hso.permissionDecision !== 'deny') hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
+  // Only a shell command is rewritten: no other tool's input is ever changed.
+  const rewritten = SHELLS.has(tool) && res.command && hso.permissionDecision !== 'deny';
+  if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
   const notes = [...res.notes];
-  if (res.command && hso.permissionDecision !== 'deny') notes.unshift(`antibody rewrote the command to: ${res.command}`);
+  if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
   if (notes.length) hso.additionalContext = notes.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
   tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow).map((h) => h.rule.id))] });

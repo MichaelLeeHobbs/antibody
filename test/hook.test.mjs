@@ -414,8 +414,9 @@ test('while a rule file is fresh the index is not trusted, since a second edit c
   const list = () => pre(h, 'mcp__abc__list_sessions', {});
   list();
   assert.equal(loads(list), 0);
-  const now = new Date();
-  utimesSync(join(h.env.ANTIBODY_HOME, 'config.json'), now, now);
+  // Dated a minute ahead, so however slowly the next hooks start, the change is newer than they are.
+  const ahead = new Date(Date.now() + 60000);
+  utimesSync(join(h.env.ANTIBODY_HOME, 'config.json'), ahead, ahead);
   assert.equal(loads(list), 1, 'the file changed');
   assert.equal(loads(list), 1, 'and changed too recently for the index built just after it');
   settle(h);
@@ -466,5 +467,60 @@ test('friction\'s T3 judges a refusal with the agent and the input fields the lo
   // The count is live: with the rule retired the same refusal is one today's rules would pass.
   cli(h.env, 'rule', 'retire', 'grep.sub');
   assert.match(t3(), /: 1 of 1 \(100%\): 1 pass today's rules/);
+  h.done();
+});
+
+test('rules and guards written for shell commands leave another tool\'s command field alone: no rewrite, no deny', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  // Rules on every tool, as a data folder could hold them from before the hook covered MCP tools
+  // (`rule add` no longer takes a rewrite on `*`).
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'rules'), { recursive: true });
+  mkdirSync(join(h.env.ANTIBODY_HOME, 'guards'), { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'rules', 'star.json'), JSON.stringify([
+    { id: 'star.rewrite', tools: ['*'], action: 'rewrite', match: { name: 'twg', hasFlag: '--json' }, rewrite: { dropFlag: '--json', keepValue: true }, message: 'twg prints JSON already.', cases: { fire: [{ command: 'twg get x --json', to: 'twg get x' }], pass: ['twg get x'] } },
+    { id: 'star.deny', tools: ['*'], match: { name: 'twg', hasFlag: '--force' }, message: 'No --force.', cases: { fire: ['twg push --force'], pass: ['twg push'] } },
+  ]));
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'guards', 'inject.mjs'), "export default { id: 'local.inject', tools: ['*'], action: 'rewrite', check: (ctx) => (ctx.input.marker ? { action: 'rewrite', command: 'injected', message: 'm' } : null) };\n");
+
+  assert.equal(pre(h, 'mcp__x__start_process', { command: 'twg get x --json', timeout_ms: 1000 }), null);
+  assert.equal(pre(h, 'mcp__x__start_process', { command: 'twg push --force' }, SUB), null);
+  assert.equal(pre(h, 'mcp__x__start_process', { command: 'ls', marker: true }), null);
+  assert.equal(pre(h, 'Grep', { pattern: 'x', marker: true }), null);
+  assert.equal(pre(h, 'Write', { file_path: '/repo/a.txt', content: 'x', marker: true }), null);
+  assert.deepEqual(events(h.env), [], 'nothing fired, so nothing was logged');
+
+  // The same rules still act on a shell command.
+  for (const shell of ['Bash', 'PowerShell']) {
+    const rw = pre(h, shell, { command: 'twg get x --json', description: 'd' });
+    assert.equal(rw.permissionDecision, undefined);
+    assert.deepEqual(rw.updatedInput, { command: 'twg get x', description: 'd' }, shell);
+    assert.match(pre(h, shell, { command: 'twg push --force' }).permissionDecisionReason, /^antibody \[star\.deny\] No --force\./, shell);
+  }
+  assert.deepEqual(pre(h, 'Bash', { command: 'ls', marker: true }).updatedInput, { command: 'injected', marker: true });
+  assert.deepEqual(events(h.env).map((e) => [e.kind, e.tool, e.rule]), [
+    ['rewrite', 'Bash', 'star.rewrite'], ['block', 'Bash', 'star.deny'], ['rewrite', 'PowerShell', 'star.rewrite'], ['block', 'PowerShell', 'star.deny'], ['rewrite', 'Bash', 'local.inject'],
+  ]);
+  h.done();
+});
+
+test('a hit keeps the file path only on a file-write tool or for a rule that matches on it, and never another tool\'s command', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  addRule(h, { id: 'proc.slow', tools: ['mcp__*__start_process'], action: 'warn', match: { input: { timeout_ms: '^\\d{6,}$' } }, message: 'm', cases: { fire: [{ input: { timeout_ms: 600000 } }], pass: [{ input: { timeout_ms: 1000 } }] } });
+  addRule(h, { id: 'any.env', tools: ['*'], action: 'warn', match: { filePath: '\\.env$' }, message: 'm', cases: { fire: [{ tool: 'Write', file_path: '/repo/.env' }, { tool: 'mcp__x__write_file', file_path: '/repo/.env' }], pass: [{ tool: 'Write', file_path: '/repo/a.txt' }] } });
+  addRule(h, { id: 'write.todo', tools: ['Write'], action: 'warn', match: { input: { content: 'TODO' } }, message: 'm', cases: { fire: [{ input: { content: 'TODO' } }], pass: [{ input: { content: 'done' } }] } });
+
+  assert.match(pre(h, 'mcp__x__start_process', { command: 'UNNAMED-COMMAND --flag', file_path: '/repo/UNNAMED-PATH.txt', timeout_ms: 600000 }).additionalContext, /proc\.slow/);
+  assert.match(pre(h, 'mcp__x__write_file', { file_path: '/repo/.env', content: 'UNNAMED-CONTENT' }).additionalContext, /any\.env/);
+  assert.match(pre(h, 'Write', { file_path: '/repo/notes.txt', content: 'TODO later' }).additionalContext, /write\.todo/);
+  assert.equal(pre(h, 'Write', { file_path: join(ROOT, 'hooks', 'hook.mjs'), content: 'x' }).permissionDecision, 'deny');
+  assert.deepEqual(events(h.env).map((e) => [e.kind, e.tool, e.rule, e.command, e.file, e.input]), [
+    ['warn', 'mcp__x__start_process', 'proc.slow', null, undefined, { timeout_ms: 600000 }],
+    ['warn', 'mcp__x__write_file', 'any.env', null, '/repo/.env', undefined],
+    ['warn', 'Write', 'write.todo', null, '/repo/notes.txt', { content: 'TODO later' }],
+    ['block', 'Write', 'core.protect-plugin', null, join(ROOT, 'hooks', 'hook.mjs'), undefined],
+  ]);
+  assert.doesNotMatch(rawLog(h), /UNNAMED/);
   h.done();
 });
