@@ -248,6 +248,38 @@ export default [
     },
   },
   {
+    // Up to 2026-12-06, 58 of the 76 logged core.stdin-hang refusals were this prefix before real
+    // work. It reads stdin and writes nowhere, so dropping it is the whole fix; the refusal only cost
+    // a retry. Alone, or before `||` or a pipe, it is left to core.stdin-hang.
+    id: 'core.stdin-ritual',
+    tools: ['Bash'],
+    action: 'rewrite',
+    message: '`cat > /dev/null` first reads stdin and would hang, and does nothing else, so antibody dropped it; leave it out.',
+    check(ctx) {
+      for (const st of ctx.stages) {
+        if (st.name !== 'cat' || st.words.length !== 1 || st.next || st.prev) continue;
+        if (!st.redirects.length || st.redirects.some((r) => r.op.startsWith('<') || !(r.target === '/dev/null' || /^&?\d*$/.test(r.target)))) continue;
+        if (!st.redirects.some((r) => r.op.startsWith('>') && r.target === '/dev/null' && (r.fd === '' || r.fd === '1'))) continue;
+        const before = ctx.command.slice(0, st.start);
+        if (before.trim() && !/(;|&&|\n)\s*$/.test(before)) continue;
+        const sep = ctx.command.slice(st.end).match(/^[ \t]*(;|&&|\n)\s*/);
+        if (!sep) continue;
+        const command = before + ctx.command.slice(st.end + sep[0].length);
+        if (command.trim()) return { action: 'rewrite', message: this.message, command };
+      }
+      return null;
+    },
+    cases: {
+      fire: [
+        { command: 'cat > /dev/null; grep -n foo a.ts', to: 'grep -n foo a.ts' },
+        { command: 'cat > /dev/null && true', to: 'true' },
+        { command: 'cd src && cat > /dev/null; sed -n 1,5p a.ts', to: 'cd src && sed -n 1,5p a.ts' },
+        { command: 'S=x; cat >> /dev/null 2>&1; ls "$S"', to: 'S=x; ls "$S"' },
+      ],
+      pass: ['cat > /dev/null', 'cat > /dev/null || true', 'cat > /dev/null | grep x', 'cat a.txt > /dev/null; ls', 'cat > out.txt; ls', 'cat < f > /dev/null; ls', "cat > /dev/null <<'X'\nX\nls", 'echo x | cat > /dev/null; ls'],
+    },
+  },
+  {
     // Shipped in shadow: an unquoted variable as the only file is usually fine, so this rule has to
     // prove itself on real traffic before it acts.
     id: 'core.stdin-hang-empty-var',
