@@ -132,6 +132,9 @@ function saveRuleState(id, state) {
 
 // The event kinds a rule logs when it acts. A hint acts once per agent, so its hits are deliveries.
 const RULE_HITS = ['block', 'ask', 'warn', 'rewrite', 'hint', 'shadow'];
+// Up to 2026-12-06 the unbounded-wait deny refused 42 times in 13 days and the `cat > /dev/null`
+// prefix 58 times in 40: both came from a form something kept teaching.
+const REFUSED_OFTEN = { refusals: 10, sessions: 2 };
 
 // replay: the logged calls the rules can judge again. A shell call needs its command. Any other
 // tool's call needs what the log kept of it: its input (a failure), its file, or being a rule hit,
@@ -967,6 +970,23 @@ function report(n, { rules, errors }) {
     p(line);
     for (const d of disputed.slice(0, 3)) p(`  disputed: ${d.text}`);
     if (r.state === 'shadow') for (const e of ev.slice(-3)) p(`  hit: ${callText(e)}`);
+  }
+
+  // A refusal costs a turn every time, and a rule that refuses the same shape all week isn't teaching:
+  // something keeps showing sessions the bad form (#65). More than one a day, from more than one
+  // session, so a single runaway agent doesn't count.
+  const refused = rules.map((r) => {
+    const ev = events.filter((e) => e.kind === 'block' && e.rule === r.id);
+    return { r, ev, sess: new Set(ev.map((e) => e.session_id)).size };
+  }).filter((x) => x.ev.length >= REFUSED_OFTEN.refusals && x.sess >= REFUSED_OFTEN.sessions).sort((a, b) => b.ev.length - a.ev.length);
+  if (refused.length) {
+    p();
+    p('## Refused often');
+    p(`Rules that refused ${REFUSED_OFTEN.refusals} or more times in ${REFUSED_OFTEN.sessions} or more sessions. Find where the refused form comes from (step 6).`);
+    for (const { r, ev, sess } of refused) {
+      p(`- ${r.id} [${r.state} ${r.action}] ${ev.length} refusals in ${sess} sessions`);
+      for (const e of ev.slice(-3)) p(`  refused: ${callText(e)}`);
+    }
   }
 
   // Session starts are bookkeeping, but the rates here are per session, so this reads the whole log.
