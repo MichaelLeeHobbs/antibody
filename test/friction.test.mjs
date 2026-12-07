@@ -5,6 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { format, measure } from '../lib/friction.mjs';
+import { loadRules, verdictOf } from '../lib/rules.mjs';
 
 const DAY = 864e5;
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -100,18 +101,35 @@ test('friction judges each learned.md line by its issue\'s failures per 100 sess
   assert.equal((out.match(/NOT FALLING/g) || []).length, 1);
 });
 
+test('G1: each shape of logged stdin-hang refusal is still refused, or rewritten to a form that reads no stdin', async () => {
+  const { rules } = await loadRules({ packs: ['core', 'git-bash-windows'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: {} });
+  const shapes = ['cat > /dev/null; grep -n foo a.ts', 'cd src && cat > /dev/null; sed -n 1,5p a.ts', 'grep -n foo', 'cat > /dev/null', 'cat > out.txt; ls', 'cat > /dev/null; grep -n foo'];
+  const log = shapes.map((command) => ev('block', 1, { tool: 'Bash', command, session_id: 's1', rule: 'core.stdin-hang' }));
+  const m = measure(log, { rules, days: 7, now: NOW });
+  assert.deepEqual(m.g1, { refused: shapes.length, of: shapes.length });
+  // The ritual alone, or before a command that would hang anyway, is still refused.
+  assert.deepEqual(log.map((e) => verdictOf(e, rules)), ['rewrite:core.stdin-ritual', 'rewrite:core.stdin-ritual', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang']);
+  assert.match(format(m), /G1 logged stdin-hang refusals still refused, or rewritten to a form that reads no stdin: 6 of 6/);
+  // With core.stdin-hang in shadow nothing checks the rewritten command, so a rewrite doesn't count.
+  const { rules: shadowed } = await loadRules({ packs: ['core', 'git-bash-windows'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: { 'core.stdin-hang': 'shadow' } });
+  assert.deepEqual(measure(log, { rules: shadowed, days: 7, now: NOW }).g1, { refused: 0, of: shapes.length });
+});
+
 test('friction: every number comes out of the event log as the hill-climb defines it', () => {
   const m = measure(sample(), { rules: [denyBad], issues: [issue], days: 7, now: NOW });
   assert.equal(m.sessions, 4, 'sessions that only started count too');
   assert.equal(m.started, 4);
   assert.equal(m.covPartial, false, 'bookkeeping began before the window');
   assert.deepEqual(m.t1, { toSubagents: 1, of: 3 });
-  assert.deepEqual(m.t2, { soft: 1, notes: 3, per100: 25 });
+  assert.deepEqual(m.t2, { soft: 1, notes: 3, per100: 25, auto: 0 });
   assert.deepEqual(m.t3, { wrong: 2, of: 4, passNow: 1, disputed: 1 }, 'b1 passes today, b2 was disputed, b3 and b4 stand');
   assert.equal(m.t4.chars, 200 * 3 + 100 + 300 + 500 + 150);
   assert.equal(m.t4.perSession, 1650 / 4);
   assert.deepEqual(m.t4.what['stale-plan'], { n: 3, chars: 600 });
-  assert.deepEqual(m.t5, { refusals: 100, stopBlocks: 25, notes: 75 });
+  assert.deepEqual(m.t5, { refusals: 100, stopBlocks: 25, notes: 75, stopYield: { fixed: 0, of: 1 } }, 'the one Stop block listed f5, which got no fix note');
+  const fixedLog = [...sample(), ev('note', 1, { type: 'fix', after: 'f5', text: 'use curl y' })];
+  assert.deepEqual(measure(fixedLog, { rules: [denyBad], issues: [issue], days: 7, now: NOW }).t5.stopYield, { fixed: 1, of: 1 });
+  assert.match(format(m), /Stop blocks that got a fix note for a call they listed: 0 of 1/);
   assert.deepEqual(m.t6, { messages: 25, rewrites: 50 });
   assert.deepEqual(m.g1, { refused: 1, of: 2 }, 'G1 reads the whole log, not just the window');
   assert.deepEqual(m.g2, { recalled: 1, of: 2 });
@@ -167,6 +185,8 @@ test('friction: a hint in every session does not make a fix read better in G3', 
 test('the hook logs what it says, who it said it to, and every session start', () => {
   const h = tempHome();
   cli(h.env, 'init', '--packs', 'git-bash-windows');
+  // Field reports answered, so the session start has nothing to say.
+  cli(h.env, 'share', '--off');
   const env = { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' };
   hook(env, { hook_event_name: 'SessionStart', session_id: 'test-session', cwd: '/repo', source: 'startup' });
   const deny = hook(env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'grep -n TODO' }, { agent_id: 'agent-7' }) });
@@ -183,12 +203,12 @@ test('the hook logs what it says, who it said it to, and every session start', (
     all.filter((e) => e.kind === 'said').map((e) => [e.what, e.chars, e.agent_id, e.rules ?? e.about ?? e.events]),
     [
       ['deny', deny.permissionDecisionReason.length, 'agent-7', ['core.stdin-hang']],
-      ['rewrite', rw.additionalContext.length, undefined, ['gbw.tail-short-multi']],
       ['failure', failed.additionalContext.length, undefined, failure.id],
       ['stop', stop.reason.length, undefined, [failure.id]],
     ],
-    'one said event per message, none for the call that got no message',
+    'one said event per message, none for the calls that got no message (a quiet rewrite is one)',
   );
+  assert.equal(rw.additionalContext, undefined);
   assert.equal(all.find((e) => e.kind === 'block').agent_id, 'agent-7', 'a rule hit names the subagent it stopped');
   assert.deepEqual(events(env).map((e) => e.kind), ['block', 'rewrite', 'failure'], 'the default view leaves bookkeeping out');
 
@@ -472,6 +492,7 @@ test('the agent type, a subagent start and learned.md change nothing a session i
   const home = () => {
     const h = tempHome();
     cli(h.env, 'init', '--packs', 'git-bash-windows');
+    cli(h.env, 'share', '--off');
     return { ...h, env: { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' } };
   };
   const before = home();
@@ -481,7 +502,8 @@ test('the agent type, a subagent start and learned.md change nothing a session i
   writeFileSync(join(after.env.ANTIBODY_HOME, 'learned.md'), LEARNED);
   const b = drive(after.env, { sub: { agent_type: 'Explore' }, spawned: true });
 
-  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'rewrite', 'failure', 'recovery', 'stall', 'stop'], 'the run says something at every step that can');
+  // No Stop block: the run's one failure recovered, and its recovery prompt already asked.
+  assert.deepEqual(a.said.map((s) => s[0]), ['deny', 'failure', 'recovery', 'stall'], 'the run says something at every step that can (its rewrite is a quiet one)');
   assert.deepEqual(b.said, a.said);
   assert.deepEqual(b.outs, a.outs);
   assert.equal(b.all.filter((e) => e.kind === 'agent').length, 2, 'the second run did log its subagent starts');
