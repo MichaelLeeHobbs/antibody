@@ -226,7 +226,7 @@ test('with the marker path blocked the hint is skipped, and a deny, an ask, a re
   assert.equal(ask.additionalContext, undefined);
   const rw = twg(h, 'get --id 1');
   assert.equal(rw.updatedInput.command, 'twg get --key 1');
-  assert.equal(rw.additionalContext, 'antibody rewrote the command to: twg get --key 1\n--id is now --key.');
+  assert.equal(rw.additionalContext, 'antibody rewrote this command [twg.id]: --id is now --key.', 'one line, without the command');
   assert.equal(twg(h, 'list --all').additionalContext, WARNED);
   assert.equal(twg(h), null, 'a hint that cannot be marked is not delivered: it could not be once');
 

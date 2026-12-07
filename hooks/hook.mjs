@@ -205,9 +205,7 @@ async function pre(input) {
   // Only a shell command is rewritten: no other tool's input is ever changed.
   const rewritten = shell && res.command && hso.permissionDecision !== 'deny';
   if (rewritten) hso.updatedInput = { ...(input.tool_input || {}), command: res.command };
-  const notes = [...res.notes];
-  if (rewritten) notes.unshift(`antibody rewrote the command to: ${res.command}`);
-  if (notes.length) hso.additionalContext = notes.join('\n');
+  if (res.notes.length) hso.additionalContext = res.notes.join('\n');
   const said = [hso.permissionDecisionReason, hso.additionalContext].filter(Boolean).join('\n');
   tell(input, hso.permissionDecision || (hso.updatedInput ? 'rewrite' : 'warn'), said, { rules: [...new Set(res.hits.filter((h) => !h.shadow && !isHint(h)).map((h) => h.rule.id))] });
   // Hints come last, when everything above is settled, so a hint can never cost a refusal, an ask or

@@ -17,9 +17,23 @@ test('PreToolUse: deny, ask, rewrite and allow', () => {
   const rw = hook(h.env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'tail -5 a.log b.log', description: 'd' }) });
   assert.equal(rw.permissionDecision, undefined, 'a rewrite keeps the normal permission flow');
   assert.deepEqual(rw.updatedInput, { command: 'tail -n 5 a.log b.log', description: 'd' });
+  assert.equal(rw.additionalContext, undefined, 'a quiet rewrite says nothing');
 
   assert.equal(hook(h.env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'ls -la' }) }), null);
   assert.deepEqual(events(h.env).map((e) => [e.kind, e.rule]), [['block', 'core.stdin-hang'], ['ask', 'protect-settings.write'], ['rewrite', 'gbw.tail-short-multi']]);
+  assert.ok(!events(h.env, { all: true }).some((e) => e.kind === 'said' && e.what === 'rewrite'), 'a quiet rewrite is logged, and nothing it said is counted for T6');
+  h.done();
+});
+
+test('a rewrite that is not quiet says one line naming its rule, and T6 counts it', () => {
+  const h = tempHome();
+  cli(h.env, 'init', '--packs', 'git-bash-windows');
+  addRule(h, { id: 'twg.key', action: 'rewrite', match: { name: 'twg', hasFlag: '--id' }, rewrite: { renameFlag: { from: '--id', to: '--key' } }, message: '--id is now --key.', cases: { fire: [{ command: 'twg get --id 1', to: 'twg get --key 1' }], pass: ['twg get --key 1'] } });
+  const rw = pre(h, 'Bash', { command: 'cd /some/long/path && twg get --id 1 && tail -3 a.log b.log' });
+  assert.equal(rw.updatedInput.command, 'cd /some/long/path && twg get --key 1 && tail -n 3 a.log b.log');
+  assert.equal(rw.additionalContext, 'antibody rewrote this command [twg.key]: --id is now --key.', 'one line, no command, and the quiet rule adds nothing');
+  const said = events(h.env, { all: true }).filter((e) => e.kind === 'said' && e.what === 'rewrite');
+  assert.deepEqual(said.map((e) => e.chars), [rw.additionalContext.length]);
   h.done();
 });
 
