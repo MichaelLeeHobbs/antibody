@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
-import { BOOKKEEPING, NOTE_TYPES, append, commandHead, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
+import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, redact, signature } from '../lib/events.mjs';
 import { friction } from '../lib/friction.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
@@ -62,12 +62,14 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   bug --submit <file> --title <title>   file the draft on GitHub with gh. A person asks for this;
                                         antibody asks them before it runs (in auto mode,
                                         Claude Code's own permission checks decide)
-  note [<event id>] [--type fix|test|intended] <text...>
+  note [<event id> | --rule <rule id>] [--type fix|test|intended] <text...>
                                         answer a failure, stall or block: what fixed (or caused) it
                                         (fix, the default), or that it was a test, lint or typecheck
                                         run doing its job (test) or expected (intended); the text
                                         prefixes "test:" and "intended:" set the type too. The
-                                        review learns only from fix notes
+                                        review learns only from fix notes. --rule ties the note to
+                                        that rule's newest event of the last 7 days, to say a hint
+                                        or warning was wrong
   issues [--all]                        every issue with its computed status
   issue show <id>                       one issue in full
   issue add <file.md>                   add an issue (JSON front matter + Markdown body)
@@ -398,15 +400,26 @@ async function main() {
     }
 
     case 'note': {
-      const usage = `Usage: ${CLI} note [<event id>] [--type ${NOTE_TYPES.join('|')}] <what fixed it, or why it hung>`;
+      const usage = `Usage: ${CLI} note [<event id> | --rule <rule id>] [--type ${NOTE_TYPES.join('|')}] <what fixed it, or why it hung>`;
       const given = opt('--type');
       if (args.includes('--type') || (given !== null && !NOTE_TYPES.includes(given))) fail(`--type is one of ${NOTE_TYPES.join(', ')}.\n${usage}`);
-      const id = /^e[0-9a-z]{8,}$/.test(args[0] || '') ? args.shift() : null;
+      const rule = opt('--rule');
+      if (args.includes('--rule') || (rule !== null && !rule)) fail(`--rule takes the id a hint, warning or refusal names in its brackets.\n${usage}`);
+      const id = !rule && isEventId(args[0]) ? args.shift() : null;
       const { type, text } = parseNote(args.join(' '), given);
       if (!text) fail(usage);
+      // The report lists only fix notes as a rule's disputes.
+      if (rule && type !== 'fix') fail(`A note with --rule says the rule was wrong here, so it is a fix note; leave out --type ${type} and the "${type}:" prefix.\n${usage}`);
       let target = id;
       if (!target) {
-        const recent = readEvents({ since: days(1), kinds: ['failure', 'timeout', 'stall', 'interrupt', 'block', 'slow'] });
+        // No hint, warn or rewrite shows an event id, but a hint, warn or ask names its rule. A note on
+        // a rule lands on that rule's own newest event, which may be another session's in the same
+        // folder: the report counts disputes per rule, not per event. A hint comes once per session,
+        // so the search spans the report's 7 days, not the day a note with no id is given.
+        const recent = rule
+          ? readEvents({ since: days(7), kinds: RULE_HITS }).filter((e) => e.rule === rule)
+          : readEvents({ since: days(1), kinds: ['failure', 'timeout', 'stall', 'interrupt', 'block', 'slow'] });
+        if (rule && !recent.length) fail(`${rule} has no event in the last 7 days, so a note can't be tied to it. Check the id in the brackets.`);
         const cwd = process.cwd().replace(/\\/g, '/').toLowerCase();
         const here = recent.filter((e) => String(e.cwd || '').replace(/\\/g, '/').toLowerCase() === cwd);
         target = (here.length ? here : recent).at(-1)?.id || null;
