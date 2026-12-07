@@ -682,3 +682,37 @@ test('report has no Hints section when no rule is a hint', () => {
   assert.doesNotMatch(cli(h.env, 'report').out, /## Hints/);
   h.done();
 });
+
+test('note --rule ties a note to that rule\'s newest event, in this folder first, so the report counts it as a dispute', () => {
+  const h = home(hintRule(), warnAll);
+  const here = { cwd: h.dir };
+  twg(h, undefined, { ...SUB, ...here });
+  twg(h, undefined, { agent_id: 'a2', agent_type: 'Explore', cwd: '/elsewhere' });
+  const [mine, theirs] = events(h.env).filter((e) => e.kind === 'hint');
+  hook(h.env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'git pull' }, here), error: 'Exit code 1\nfatal: no remote' });
+  const failure = events(h.env).filter((e) => e.kind === 'failure').at(-1);
+
+  const out = cli(h.env, 'note', '--rule', 'twg.keys', 'wrong here: this twg takes --id', { cwd: h.dir });
+  assert.equal(out.code, 0, out.err);
+  assert.match(out.out, new RegExp(`noted on ${mine.id} as fix`), 'the hint delivered in this folder, not the newer one elsewhere, and not the newer failure');
+  assert.match(cli(h.env, 'note', '--rule', 'twg.keys', 'from another folder').out, new RegExp(`noted on ${theirs.id}`), 'from a folder with none of its events: its newest event anywhere');
+  assert.match(cli(h.env, 'note', 'no id, no rule', { cwd: h.dir }).out, new RegExp(`noted on ${failure.id}`), 'a note with neither still lands on the newest failure');
+
+  twg(h, 'list --all', here);
+  const warned = events(h.env).filter((e) => e.kind === 'warn').at(-1);
+  assert.match(cli(h.env, 'note', '--rule', 'twg.all', 'listing all is what I need', { cwd: h.dir }).out, new RegExp(`noted on ${warned.id}`), 'a warning names its rule too');
+
+  const report = cli(h.env, 'report').out.split('## Rules')[1];
+  assert.match(report, /twg\.keys \[enforce hint\][^\n]*\n  disputed: wrong here: this twg takes --id/);
+  assert.match(report, /twg\.all \[enforce warn\][^\n]*\n  disputed: listing all is what I need/);
+
+  const none = cli(h.env, 'note', '--rule', 'twg.nope', 'x');
+  assert.equal(none.code, 1);
+  assert.match(none.err, /twg\.nope has no event in the last day/);
+  const both = cli(h.env, 'note', mine.id, '--rule', 'twg.keys', 'x');
+  assert.equal(both.code, 1);
+  assert.match(both.err, /not both/);
+  assert.equal(cli(h.env, 'note', 'x', '--rule').code, 1, '--rule with no id');
+  assert.equal(events(h.env).filter((e) => e.kind === 'note').length, 4, 'a refused note is not logged');
+  h.done();
+});
