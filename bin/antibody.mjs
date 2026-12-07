@@ -514,7 +514,8 @@ async function main() {
         // so the search spans the report's 7 days, not the day a note with no id is given.
         const recent = rule
           ? readEvents({ since: days(7), kinds: RULE_HITS }).filter((e) => e.rule === rule)
-          : readEvents({ since: days(1), kinds: ['failure', 'timeout', 'stall', 'interrupt', 'block', 'slow'] });
+          // A failure the hook classed itself was never shown with an id, so a note with none isn't about it.
+          : readEvents({ since: days(1), kinds: ['failure', 'timeout', 'stall', 'interrupt', 'block', 'slow'] }).filter((e) => !e.auto);
         if (rule && !recent.length) fail(`${rule} has no event in the last 7 days, so a note can't be tied to it. Check the id in the brackets.`);
         const cwd = process.cwd().replace(/\\/g, '/').toLowerCase();
         const here = recent.filter((e) => String(e.cwd || '').replace(/\\/g, '/').toLowerCase() === cwd);
@@ -987,7 +988,9 @@ function report(n, { rules, errors }) {
   const byTarget = notesByTarget(all90);
   const notesOn = (id) => byTarget.get(id) || [];
   const isFix = (n) => noteType(n) === 'fix';
-  const dismissed = (e) => notesOn(e.id).length > 0 && !notesOn(e.id).some(isFix);
+  // The hook's own class (`auto`, a runner that reported findings or a probe of a missing path)
+  // dismisses an event the same way, until a fix note says otherwise.
+  const dismissed = (e) => (notesOn(e.id).length > 0 || Boolean(e.auto)) && !notesOn(e.id).some(isFix);
   const allNotes = events.filter((e) => e.kind === 'note');
   const notes = allNotes.filter(isFix);
   const recov = all90.filter((e) => e.kind === 'recovery');
@@ -1002,11 +1005,14 @@ function report(n, { rules, errors }) {
   // A failure that matched a known issue was asked for a note only if the known fix failed, and the
   // hooks never chase it, so it would count against the rate by design.
   const everyIssue = listIssues({ archived: true });
-  const { all: allFailed, unmatched: failed } = failures(events, everyIssue);
+  const { all: allFailed } = failures(events, everyIssue);
+  const asked = allFailed.filter((e) => !e.auto);
+  const { unmatched: failed } = failures(asked, everyIssue);
   rate('failures', failed);
   rate('failures with a recovery', failed.filter((e) => recoveryOf.has(e.id)));
-  rate('stalls', events.filter((e) => e.kind === 'stall'));
-  if (allFailed.length > failed.length) p(`(${allFailed.length - failed.length} more failures matched a known issue and aren't counted.)`);
+  rate('stalls', events.filter((e) => e.kind === 'stall' && !e.auto));
+  if (asked.length > failed.length) p(`(${asked.length - failed.length} more failures matched a known issue and aren't counted.)`);
+  if (allFailed.length > asked.length) p(`(${allFailed.length - asked.length} more were classed by the hook as a test, lint or typecheck run doing its job, or a probe of a missing path, and weren't asked about.)`);
   const types = count(allNotes, noteType);
   p(`Answers: ${types.map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}. Events answered only as test or intended are left out of everything below.`);
 
