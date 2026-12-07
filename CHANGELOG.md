@@ -4,6 +4,10 @@ Claude Code notices an update only when the version changes, so every release bu
 
 ## Unreleased
 
+- **Two do-nothing prefixes are dropped instead of refused** ([#59](https://github.com/MichaelLeeHobbs/antibody/issues/59)). Most `core.stdin-hang` refusals were one habit: `cat > /dev/null; <real work>`, where the `cat` reads stdin and would hang but does nothing else. Each cost a refused call and a retry. Now:
+  - **`core.stdin-ritual` drops a bare `cat > /dev/null` before `;`, `&&` or a newline** and runs the rest, with one line saying so. Alone, or before `||` or a pipe, it is still refused by `core.stdin-hang`, as is `cat > file` with no input, which would leave an empty file.
+  - **`gbw.heredoc-devnull-empty` drops an empty dummy heredoc into /dev/null** (`cat > /dev/null <<'X'` with `X` on the next line) and runs the rest. A dummy heredoc with a body is still refused by `gbw.heredoc-devnull`.
+  - **`antibody friction`'s G1 now reads "still refused, or rewritten to a form that reads no stdin".** Replayed over one install's log, all 26 stdin-hang refusals still hold: 21 are now rewritten and 5 still refused.
 - **A rewrite says one line, or nothing, and the empty-variable rule leaves variables the command sets alone** ([#58](https://github.com/MichaelLeeHobbs/antibody/issues/58)). Every rewrite added `antibody rewrote the command to: <the whole command>` to the session's context. Now:
   - **A rewrite says `antibody rewrote this command [<rule id>]: <why>`,** without the command.
   - **A rule marked `"quiet": true` rewrites silently.** `gbw.tail-short-multi` is quiet: it only respells `tail -5` as `tail -n 5`. `rule add` takes `quiet` only on a `rewrite` rule.

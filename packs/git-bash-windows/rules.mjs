@@ -110,10 +110,40 @@ const heredocRule = (id, message, test) => ({
   },
 });
 
+// An empty heredoc into /dev/null that ends its line, opener and delimiter: `cat > /dev/null <<'X'`
+// then `X`. It does nothing, so it can go and the rest run. After `;` or `&&` on the opener's line,
+// what followed ran after a newline, whatever the line's status, so the two join with `;`.
+const EMPTY_DEVNULL = /(^|\n|;|&&)[ \t]*cat[ \t]*>>?[ \t]*\/dev\/null[ \t]*<<-?[ \t]*(['"]?)([A-Za-z_][\w.-]*)\2[ \t]*\n[ \t]*\3[ \t]*(?:\n|$)/;
+
 export default [
   {
+    id: 'gbw.heredoc-devnull-empty',
+    tools: ['Bash'],
+    action: 'rewrite',
+    message: 'An empty heredoc into /dev/null does nothing, so antibody dropped it; leave it out.',
+    check(ctx) {
+      // Only where the `cat` starts a stage the parser sees: the same text inside a heredoc body or
+      // a quoted string is data, and must reach its command unchanged.
+      const m = [...ctx.command.matchAll(new RegExp(EMPTY_DEVNULL.source, 'g'))].find((x) => ctx.stages.some((st) => st.name === 'cat' && st.start === x.index + x[0].indexOf('cat')));
+      if (!m) return null;
+      const join = m[1] === '' || m[1] === '\n' ? m[1] : '; ';
+      const command = ctx.command.slice(0, m.index) + join + ctx.command.slice(m.index + m[0].length);
+      return command.trim() ? { action: 'rewrite', message: this.message, command } : null;
+    },
+    cases: {
+      fire: [
+        { command: "cat > /dev/null <<'X'\nX\ngrep -n foo a.ts", to: 'grep -n foo a.ts' },
+        { command: "cat >> /dev/null <<'X'\nX\necho ok", to: 'echo ok' },
+        { command: "cd src\ncat > /dev/null <<EOF\nEOF\nnode -e \"1\"", to: 'cd src\nnode -e "1"' },
+        { command: "W=x; cd $W && cat > /dev/null <<'X'\nX\nls", to: 'W=x; cd $W ; ls' },
+      ],
+      pass: ["cat > /dev/null <<'X'\nX", "cat > /dev/null <<'X'\nbody\nX\nls", "sort <<'X'\nb\na\nX", "cat > out.txt <<'X'\nX\nls",
+        "cat > f.sh <<'EOF'\necho a\ncat > /dev/null <<'X'\nX\necho b\nEOF", "git commit -m \"a\ncat > /dev/null <<'X'\nX\nb\"", "echo \\; cat > /dev/null <<'X'\nX\nls"],
+    },
+  },
+  {
     ...heredocRule('gbw.heredoc-devnull', 'A dummy heredoc into /dev/null changes nothing about how the command runs; drop it. If the next command is an inline script, put it in a scratchpad .mjs file.', (h) => /\/dev\/null/.test(opener(h))),
-    cases: { fire: [{ command: "cat > /dev/null <<'X'\nX\ngrep -n foo a.ts", message: 'dummy heredoc' }], pass: ["sort <<'X'\nb\na\nX"] },
+    cases: { fire: [{ command: "cat > /dev/null <<'X'\nbody\nX\ngrep -n foo a.ts", message: 'dummy heredoc' }, "cat > /dev/null <<'X'\nX"], pass: ["sort <<'X'\nb\na\nX"] },
   },
   {
     // With a quoted delimiter the file gets the body byte for byte, so only an unquoted one is worth a word.

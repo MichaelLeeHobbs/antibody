@@ -5,6 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
 import { format, measure } from '../lib/friction.mjs';
+import { loadRules, verdictOf } from '../lib/rules.mjs';
 
 const DAY = 864e5;
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -58,6 +59,20 @@ function sample() {
     ev('note', 1, { type: 'fix', after: 'b2', text: 'the rule is wrong here' }),
   ].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
 }
+
+test('G1: each shape of logged stdin-hang refusal is still refused, or rewritten to a form that reads no stdin', async () => {
+  const { rules } = await loadRules({ packs: ['core', 'git-bash-windows'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: {} });
+  const shapes = ['cat > /dev/null; grep -n foo a.ts', 'cd src && cat > /dev/null; sed -n 1,5p a.ts', 'grep -n foo', 'cat > /dev/null', 'cat > out.txt; ls', 'cat > /dev/null; grep -n foo'];
+  const log = shapes.map((command) => ev('block', 1, { tool: 'Bash', command, session_id: 's1', rule: 'core.stdin-hang' }));
+  const m = measure(log, { rules, days: 7, now: NOW });
+  assert.deepEqual(m.g1, { refused: shapes.length, of: shapes.length });
+  // The ritual alone, or before a command that would hang anyway, is still refused.
+  assert.deepEqual(log.map((e) => verdictOf(e, rules)), ['rewrite:core.stdin-ritual', 'rewrite:core.stdin-ritual', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang', 'deny:core.stdin-hang']);
+  assert.match(format(m), /G1 logged stdin-hang refusals still refused, or rewritten to a form that reads no stdin: 6 of 6/);
+  // With core.stdin-hang in shadow nothing checks the rewritten command, so a rewrite doesn't count.
+  const { rules: shadowed } = await loadRules({ packs: ['core', 'git-bash-windows'], rulesDir: null, guardsDir: null, root: ROOT, ruleState: { 'core.stdin-hang': 'shadow' } });
+  assert.deepEqual(measure(log, { rules: shadowed, days: 7, now: NOW }).g1, { refused: 0, of: shapes.length });
+});
 
 test('friction: every number comes out of the event log as the hill-climb defines it', () => {
   const m = measure(sample(), { rules: [denyBad], issues: [issue], days: 7, now: NOW });
