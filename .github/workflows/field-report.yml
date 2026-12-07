@@ -7,8 +7,8 @@ permissions:
   issues: write
 jobs:
   label-and-close:
-    # startsWith ignores case; the shape check below is exact.
-    if: startsWith(github.event.issue.title, 'Field report: ')
+    # Quoted: a plain YAML value can't hold ": ". startsWith ignores case; the shape check below is exact.
+    if: "startsWith(github.event.issue.title, 'Field report: ')"
     runs-on: ubuntu-latest
     steps:
       - name: Check the title's shape

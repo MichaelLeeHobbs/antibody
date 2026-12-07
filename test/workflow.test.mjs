@@ -28,6 +28,31 @@ function steps(text) {
   return text.slice(text.indexOf('\n    steps:\n')).split(/\n(?=\s*- )/).slice(1);
 }
 
+const unquote = (v) => (/^"[^"\\]*"$/.test(v) ? v.slice(1, -1) : v);
+
+// The regex reads above can't tell valid YAML from invalid: a plain (unquoted) value holding ": " is a
+// parse error, and GitHub never runs the workflow. " #" starts a comment and cuts the value short.
+function unquotedColons(text) {
+  const bad = [];
+  let blockCol = -1;
+  for (const l of text.split('\n')) {
+    if (blockCol >= 0) {
+      if (l.trim() === '' || indent(l) > blockCol) continue;
+      blockCol = -1;
+    }
+    const m = /^(\s*)(- )?[\w-]+:(?: (.*))?$/s.exec(l);
+    if (!m || l.trimStart().startsWith('#')) continue;
+    const v = (m[3] ?? '').trim();
+    if (/^[|>]/.test(v)) blockCol = m[1].length + (m[2] ? 2 : 0);
+    else if (!/^['"[{]/.test(v) && (v.includes(': ') || v.includes(' #') || v.endsWith(':'))) bad.push(l.trim());
+  }
+  return bad;
+}
+
+// Everything the workflow reads from the event or the run. The body, or the whole event, must never be one.
+const EXPRESSIONS = ['github.event.issue.title', 'github.event.issue.number', 'github.token', 'github.repository'];
+const CONDITIONS = ["startsWith(github.event.issue.title, 'Field report: ')", "steps.shape.outputs.ok == 'true'"];
+
 function problems(text) {
   const found = [];
   const perms = blocks(text, 'permissions');
@@ -36,7 +61,9 @@ function problems(text) {
   if (text.includes('actions/checkout')) found.push('checkout');
   if (blocks(text, 'uses').length) found.push('uses');
   if (blocks(text, 'run').some((r) => `${r.value}\n${r.body}`.includes('${{'))) found.push('expression in run');
-  if (/issue\.body/.test(text)) found.push('body');
+  for (const [, e] of text.matchAll(/\$\{\{\s*(.*?)\s*\}\}/g)) if (!EXPRESSIONS.includes(e)) found.push(`expression ${e}`);
+  for (const { value } of blocks(text, 'if')) if (!CONDITIONS.includes(unquote(value))) found.push(`condition ${value}`);
+  if (unquotedColons(text).length) found.push('unquoted value');
   return found;
 }
 
@@ -51,7 +78,7 @@ function titlePattern(text) {
 
 const GOOD = 'Field report: 2026-11-30 to 2026-12-07 (antibody 0.11.0)';
 
-test('the field-report workflow grants issues: write only, uses no action, and puts no expression in a run line', () => {
+test('the field-report workflow grants issues: write only, uses no action, reads only the title and number, and keeps expressions out of run lines', () => {
   assert.deepEqual(problems(WORKFLOW), []);
   assert.match(WORKFLOW, /^on:\n {2}issues:\n {4}types: \[opened\]$/m);
 });
@@ -64,8 +91,13 @@ test('the workflow checks catch each way the workflow could go wrong', () => {
     [WORKFLOW.replace('    steps:\n', '    steps:\n      - uses: actions/checkout@v4\n'), ['checkout', 'uses']],
     [WORKFLOW.replace('    steps:\n', '    steps:\n      - uses: someone/close-issue@v1\n'), ['uses']],
     [WORKFLOW.replace('case "$TITLE" in', 'case "${{ github.event.issue.title }}" in'), ['expression in run']],
-    [`${WORKFLOW}      - run: echo \${{ github.event.issue.body }}\n`, ['expression in run', 'body']],
-    [WORKFLOW.replace('          TITLE:', '          BODY: ${{ github.event.issue.body }}\n          TITLE:'), ['body']],
+    [`${WORKFLOW}      - run: echo \${{ github.event.issue.body }}\n`, ['expression in run', 'expression github.event.issue.body']],
+    [WORKFLOW.replace('          TITLE:', '          BODY: ${{ github.event.issue.body }}\n          TITLE:'), ['expression github.event.issue.body']],
+    [WORKFLOW.replace('          TITLE:', '          EVENT: ${{ toJSON(github.event) }}\n          TITLE:'), ['expression toJSON(github.event)']],
+    [WORKFLOW.replace("if: steps.shape.outputs.ok == 'true'", "if: contains(github.event.issue.body, 'x')"), ["condition contains(github.event.issue.body, 'x')"]],
+    [WORKFLOW.replace(`if: "startsWith(github.event.issue.title, 'Field report: ')"`, `if: startsWith(github.event.issue.title, 'Field report: ')`), ['unquoted value']],
+    [WORKFLOW.replace('runs-on: ubuntu-latest', 'runs-on: ubuntu-latest # the cheapest'), ['unquoted value']],
+    [WORKFLOW.replace('}}\n          NUMBER:', '}}          NUMBER:'), ['unquoted value']],
   ];
   for (const [text, want] of cases) {
     assert.notEqual(text, WORKFLOW, 'the mutation applied');
@@ -93,7 +125,7 @@ test('the title pattern takes a report title and nothing else', () => {
 
 test('only a title of that shape is labelled and closed, by a step that reads it from env', () => {
   const [job] = blocks(WORKFLOW, 'if');
-  assert.equal(job.value, "startsWith(github.event.issue.title, 'Field report: ')");
+  assert.equal(job.value, `"startsWith(github.event.issue.title, 'Field report: ')"`);
   const all = steps(WORKFLOW);
   const shape = all.find((s) => s.includes('=~ $PATTERN'));
   assert.ok(shape && /\n\s*id: shape\n/.test(shape), 'the shape step has id shape');
