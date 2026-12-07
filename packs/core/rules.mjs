@@ -1,16 +1,107 @@
 // The core pack: always on. It protects antibody itself and catches commands that hang.
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, norm, paths } from '../../lib/config.mjs';
-import { flagValue, hasFlag } from '../../lib/shell.mjs';
+import { PLUGIN_ROOT, claudeDir, config, norm, paths, under } from '../../lib/config.mjs';
+import { DIALECT, flagValue, hasFlag, stages } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
+import { ON_COMMAND, ON_RULE, SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
 
-const under = (p, dir) => {
-  const a = norm(p);
-  const b = norm(dir).replace(/\/$/, '');
-  return a === b || a.startsWith(b + '/');
-};
 const home = () => norm(claudeDir());
+// Commands that run the command named after them, so `timeout 60 antibody ...` is still antibody.
+const WRAPPERS = new Set(['node', 'bun', 'deno', 'npx', 'pnpx', 'env', 'command', 'exec', 'builtin', 'timeout', 'nohup', 'nice', 'time', 'xargs', 'sudo', 'stdbuf', 'setsid', 'start-process', 'call']);
+const base = (w) => String(w).replace(/^.*[\\/]/, '').toLowerCase();
+const isAntibody = (w) => /^antibody(?:\.mjs|\.cmd)?$/.test(base(w));
+const isGh = (w) => /^gh(?:\.exe)?$/.test(base(w));
+// Where a stage runs `is` (directly, by a path, or through a wrapper): its index in argv, or -1.
+const runsAt = (st, is) => (is(st.argv[0] ?? '') ? 0 : WRAPPERS.has(st.name) ? st.argv.findIndex((a, i) => i > 0 && is(a)) : -1);
+// Where antibody's subcommand sits in a stage that runs its CLI: the index of antibody's name, or -1.
+const antibodyAt = (st) => runsAt(st, isAntibody);
+// The command's stages and, one level down, those of a script given to sh or bash with -c.
+function allStages(ctx) {
+  const out = [...ctx.stages];
+  for (const st of ctx.stages) {
+    if (!/^(?:sh|bash|zsh|dash|ksh)$/.test(st.name)) continue;
+    const k = st.argv.findIndex((a, i) => i > 0 && /^-[a-z]*c$/.test(a));
+    if (k > 0 && typeof st.argv[k + 1] === 'string') out.push(...stages(st.argv[k + 1].slice(0, 20000), DIALECT.BASH));
+  }
+  return out;
+}
+// Text a command runs as a command of its own: the string given to eval, Invoke-Expression,
+// Start-Process, cmd /c, pwsh -c or sh -c, and what is inside $(...) and (outside PowerShell, where a
+// backtick only escapes) backticks. Only there does a send hide in text; a quoted argument of echo,
+// grep, git or Write-Host is only text, and is never searched.
+const RUNNERS = new Set(['eval', 'iex', 'invoke-expression', 'start-process', 'saps', 'start']);
+function runText(ctx) {
+  const out = [];
+  for (const st of allStages(ctx)) {
+    const opt = (re) => st.argv.some((a, k) => k > 0 && re.test(a));
+    if (RUNNERS.has(st.name) || (st.name === 'cmd' && opt(/^\/[ck]$/i)) || (/^(?:pwsh|powershell)$/.test(st.name) && opt(/^-(?:c|command)$/i)) || (/^(?:sh|bash|zsh|dash|ksh)$/.test(st.name) && opt(/^-[a-z]*c$/))) out.push(st.orig);
+  }
+  const c = String(ctx.command || '');
+  for (const m of c.matchAll(/\$\(([^()]{0,4000})\)/g)) out.push(m[1]);
+  if (ctx.tool !== 'PowerShell') for (const m of c.matchAll(/`([^`]{0,4000})`/g)) out.push(m[1]);
+  return out;
+}
+// The text names antibody, then `share` and `flag` as an argument of its own, with no command
+// separator between, however the string is put together ('bin/antibody.mjs','share','--on'). Each
+// occurrence of the name is read over a bounded window, so a long command costs linear time.
+function namesShare(text, flag) {
+  const arg = new RegExp(`(?<![\\w-])${flag}(?![\\w=-])`);
+  for (const m of String(text).matchAll(/(?<![\w-])antibody(?:\.mjs|\.cmd)?\b/gi)) {
+    const seg = text.slice(m.index + m[0].length, m.index + m[0].length + 620).split(/[;&|\n]/, 1)[0];
+    const s = seg.search(/\bshare\b/);
+    if (s >= 0 && s <= 300 && arg.test(seg.slice(s))) return true;
+  }
+  return false;
+}
+// A word the shell fills in when it runs: a variable, a substitution or %VAR%. Single quotes are literal.
+const FILL = /[$`]|%\w+%/;
+const FILLING = /\$\{[^}]*\}|\$\([^)]*\)|\$[\w:]+|`[^`]*`|%\w+%/;
+const fills = (raw) => FILL.test(String(raw).replace(/'[^']*'/g, ''));
+// Whether a word could come out as `flag`: a filled-in word outside quotes can split into several, one
+// of them the flag; inside quotes it can only if what it holds besides the filling is part of the flag
+// ("$X" or "--$X", never "$TMPDIR/r.md").
+function couldBe(word, flag) {
+  if (word.text === flag) return true;
+  if (!fills(word.raw)) return false;
+  if (FILL.test(String(word.raw).replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ''))) return true;
+  return word.text.split(FILLING).every((piece) => flag.includes(piece));
+}
+// Where a stage runs antibody's CLI: antibody's index, or a command word the shell fills in (`$a`,
+// `$(which antibody)`), which could be it.
+function cliAt(st) {
+  const i = antibodyAt(st);
+  if (i >= 0) return i;
+  if (fills(st.words[0]?.raw ?? '')) return 0;
+  return WRAPPERS.has(st.name) ? st.words.findIndex((w, k) => k > 0 && fills(w.raw)) : -1;
+}
+// Whether a stage runs antibody's `share` with `flag`, or with arguments that the shell or xargs fills
+// in and that could be it. bin/antibody.mjs takes `share --on` only on its own, so for --on any fixed
+// argument rules a stage out. --submit counts among others, unless a fixed --on, --off or --question
+// makes the CLI refuse first.
+const sharesWith = (flag) => (st) => {
+  const i = cliAt(st);
+  if (i < 0 || st.argv[i + 1] !== 'share') return false;
+  const rest = st.words.slice(i + 2);
+  if (rest.some((w) => w.text === flag)) return true;
+  const open = rest.some((w) => couldBe(w, flag)) || st.argv.slice(0, i).some((a) => base(a) === 'xargs');
+  const fixed = rest.filter((w) => !couldBe(w, flag));
+  if (flag === '--on') return open && !fixed.length;
+  return open && !fixed.some((w) => ['--on', '--off', '--question'].includes(w.text));
+};
+// Commands that only mention a send or an opt-in: both share rules pass them.
+const MENTIONS = [
+  'grep -rn "antibody share --on" README.md', 'git commit -m "docs: explain antibody share --on"', 'echo "run antibody share --on to opt in"', 'antibody share --off # --on later',
+  'antibody share --out r.md --on-call', 'antibody share --out notes--on.md', 'printf "antibody share --on\\n"', 'rg "antibody share --on" docs',
+  'grep -rn "antibody share --submit" README.md', 'git commit -m "docs: antibody share --submit r.md"', 'echo "run antibody share --submit r.md --as alice"', 'gh issue comment 5 --body "try antibody share --submit"',
+  { tool: 'PowerShell', command: 'Write-Host "antibody share --on"' }, { tool: 'PowerShell', command: 'Select-String -Pattern "antibody share --submit" -Path README.md' }, 'antibody share --out "$TMPDIR/r.md"',
+];
+// gh opening an issue on antibody's repository (by --repo, -R, GH_REPO= or the API path) that names a field report.
+const ghReport = (st) => {
+  const i = runsAt(st, isGh);
+  if (i < 0 || !/michaelleehobbs\/antibody\b/i.test(st.orig) || !/field report/i.test(st.orig)) return false;
+  return (st.argv[i + 1] === 'issue' && st.argv[i + 2] === 'create') || (st.argv[i + 1] === 'api' && /repos\/michaelleehobbs\/antibody\/issues\b/i.test(st.orig));
+};
 const tildeOf = (p) => norm(p).replace(home(), '~/.claude');
 
 // A path as the shell would see it: ~ and $HOME expanded, relative paths taken from the directory the
@@ -185,7 +276,7 @@ export default [
     message: 'This files a public GitHub issue about antibody. The person asks for that and reads the draft first, so antibody asks them before it goes out.',
     check(ctx) {
       const files = ctx.stages.some((st) => {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         if (i >= 0) return st.argv[i + 1] === 'bug' && st.argv.includes('--submit');
         // gh straight at antibody's repo, as a way around the bug command.
         return st.name === 'gh' && st.argv[1] === 'issue' && st.argv[2] === 'create' && /michaelleehobbs\/antibody\b/i.test(st.argv.join(' '));
@@ -198,13 +289,83 @@ export default [
     },
   },
   {
+    // A field report posts under the person's name, so it is theirs to send: `person` refuses it in auto
+    // mode too, where an ask would otherwise be left to Claude Code's own checks.
+    id: 'core.confirm-share',
+    tools: ['Bash', 'PowerShell'],
+    action: 'ask',
+    person: true,
+    message: SUBMIT_RULE,
+    check(ctx) {
+      const all = allStages(ctx);
+      const st = all.find(sharesWith('--submit'));
+      if (!st && !all.some(ghReport) && !runText(ctx).some((t) => namesShare(t, '--submit'))) return null;
+      const value = (f) => (st && st.argv.indexOf(f) > 0 ? st.argv[st.argv.indexOf(f) + 1] : undefined);
+      return { action: 'ask', message: this.message, forPerson: sendCommand(value('--submit'), value('--as')) };
+    },
+    cases: {
+      fire: [
+        'antibody share --submit /tmp/r.md', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --submit r.md', { tool: 'PowerShell', command: 'antibody share --submit r.md' }, 'cd /tmp && antibody share --submit r.md',
+        'FOO=1 antibody share --submit r.md', 'timeout 60 antibody share --submit r.md', 'env FOO=1 antibody share --submit r.md', 'command antibody share --submit r.md', 'nohup antibody share --submit r.md',
+        'bash -c "antibody share --submit r.md"', "sh -c 'antibody share --submit r.md'", 'echo r.md | xargs antibody share --submit', '$(which antibody) share --submit r.md', 'npx antibody share --submit r.md',
+        './bin/antibody.mjs share --submit r.md', 'C:/x/bin/antibody.mjs share --submit r.md', 'bun bin/antibody.mjs share --submit r.md',
+        { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','share','--submit','r.md'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody share --submit r.md"' },
+        'gh issue create -R MichaelLeeHobbs/antibody --title "Field report: 2026-11-30 to 2026-12-07 (antibody 0.11.0)" --body-file r.md', 'GH_REPO=MichaelLeeHobbs/antibody gh issue create --title "Field report: x" --body-file r.md', 'gh api repos/MichaelLeeHobbs/antibody/issues -f title="Field report: x" -F body=@r.md',
+        'echo --submit r.md --as someone | xargs antibody share', 'xargs -a args.txt antibody share', 'X="--submit r.md"; antibody share $X --as alice', 'antibody share "$X" r.md', 'a=antibody; $a share --submit r.md',
+        { tool: 'PowerShell', command: '$a = "--submit"; antibody share $a r.md' }, 'echo "$(antibody share --submit r.md)"', 'eval "antibody share --submit r.md"', 'cmd /c "antibody share --submit r.md"',
+      ],
+      pass: [
+        'antibody share', 'antibody share --out /tmp/r.md', 'antibody share --days 14 --out r.md', 'antibody bug --submit b.md --title x', 'cat r.md', 'grep share --submit notes.md', 'echo antibody share',
+        'antibody share --out r.md && antibody bug --submit b.md --title x', 'gh issue create --repo MichaelLeeHobbs/antibody --title "hook crash" --body-file b.md', 'gh issue list -R MichaelLeeHobbs/antibody --search "Field report"',
+        'gh issue create --repo someone/else --title "Field report: x"',
+        'antibody share --on', 'antibody share --off', 'antibody share --question', 'bash -c "antibody share --off"', '$(which antibody) share --on',
+        'echo x | xargs antibody share --off', 'X=--on; antibody share $X --off',
+        ...MENTIONS,
+      ],
+    },
+  },
+  {
+    // Saying yes to the weekly ask is the person's alone, as sending is; saying no needs nobody, so
+    // `share --off` gets no decision in any mode.
+    id: 'core.confirm-share-on',
+    tools: ['Bash', 'PowerShell'],
+    action: 'ask',
+    person: true,
+    message: ON_RULE,
+    check(ctx) {
+      const on = allStages(ctx).some(sharesWith('--on')) || runText(ctx).some((t) => namesShare(t, '--on'));
+      return on ? { action: 'ask', message: this.message, forPerson: ON_COMMAND } : null;
+    },
+    cases: {
+      fire: [
+        'antibody share --on', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --on', { tool: 'PowerShell', command: 'antibody share --on' }, 'cd /tmp && antibody share --on',
+        'FOO=1 antibody share --on', 'timeout 60 antibody share --on', 'env FOO=1 antibody share --on', 'command antibody share --on', 'exec antibody share --on', 'nohup antibody share --on', 'nice antibody share --on', 'time antibody share --on', 'sudo antibody share --on',
+        'bash -c "antibody share --on"', "sh -c 'antibody share --on'", 'echo x | xargs antibody share --on', '$(which antibody) share --on', 'npx antibody share --on',
+        './bin/antibody.mjs share --on', 'C:/x/bin/antibody.mjs share --on', 'bun bin/antibody.mjs share --on', 'node bin/antibody.mjs share --on', 'deno run bin/antibody.mjs share --on',
+        { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','share','--on'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody share --on"' },
+        'echo --on | xargs antibody share', 'xargs -a args.txt antibody share', 'X=--on; antibody share $X', 'antibody share "$X"', 'antibody share "--$X"', 'antibody share %X%', 'a=antibody; $a share --on', '`which antibody` share --on',
+        { tool: 'PowerShell', command: '$a = "--on"; antibody share $a' }, 'echo "$(antibody share --on)"', 'eval "antibody share --on"', 'cmd /c "antibody share --on"', { tool: 'PowerShell', command: 'pwsh -c "antibody share --on"' },
+      ],
+      pass: [
+        'antibody share --off', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --off', { tool: 'PowerShell', command: 'antibody share --off' }, 'cd /tmp && antibody share --off',
+        'FOO=1 antibody share --off', 'timeout 60 antibody share --off', 'env FOO=1 antibody share --off', 'command antibody share --off', 'exec antibody share --off', 'nohup antibody share --off', 'nice antibody share --off', 'time antibody share --off', 'sudo antibody share --off',
+        'bash -c "antibody share --off"', "sh -c 'antibody share --question'", 'echo x | xargs antibody share --off', '$(which antibody) share --off', 'npx antibody share --question',
+        './bin/antibody.mjs share --off', 'C:/x/bin/antibody.mjs share --question', 'bun bin/antibody.mjs share --off', 'node bin/antibody.mjs share --question', 'deno run bin/antibody.mjs share --off',
+        { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','share','--off'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody share --question"' },
+        'antibody share --question', 'antibody share --out r.md', 'antibody share --submit r.md', 'echo antibody share', 'grep share --on notes.md', 'antibody share --off && echo --on',
+        'X=--on; antibody share $X --off', 'antibody share --out "$TMPDIR/r.md"', 'antibody share --submit "$F" --as alice',
+        ...MENTIONS,
+      ],
+    },
+  },
+  {
     id: 'core.confirm-whats-new',
     tools: ['Bash', 'PowerShell'],
     action: 'ask',
     message: 'This tells antibody the person has read what changed in the update, which stops the notice in every session. Only the person can say that, so antibody asks them.',
     check(ctx) {
       const seen = ctx.stages.some((st) => {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         return i >= 0 && st.argv[i + 1] === 'whats-new' && st.argv.includes('--seen');
       });
       return seen ? { action: 'ask', message: this.message } : null;
@@ -223,7 +384,7 @@ export default [
       // Patches to antibody's own files are the review's to apply; only the others need a person.
       const person = [];
       for (const st of ctx.stages) {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         // With no proposal named it only lists them; --dry-run only shows the diff.
         if (i < 0 || st.argv[i + 1] !== 'apply' || st.argv.length <= i + 2 || st.argv.includes('--dry-run')) continue;
         const [date, n] = st.argv.slice(i + 2);

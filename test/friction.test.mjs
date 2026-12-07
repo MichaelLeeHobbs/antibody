@@ -126,6 +126,8 @@ test('friction: a hint in every session does not make a fix read better in G3', 
 test('the hook logs what it says, who it said it to, and every session start', () => {
   const h = tempHome();
   cli(h.env, 'init', '--packs', 'git-bash-windows');
+  // Field reports answered, so the session start has nothing to say.
+  cli(h.env, 'share', '--off');
   const env = { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' };
   hook(env, { hook_event_name: 'SessionStart', session_id: 'test-session', cwd: '/repo', source: 'startup' });
   const deny = hook(env, { hook_event_name: 'PreToolUse', ...call('Bash', { command: 'grep -n TODO' }, { agent_id: 'agent-7' }) });
@@ -431,6 +433,7 @@ test('the agent type, a subagent start and learned.md change nothing a session i
   const home = () => {
     const h = tempHome();
     cli(h.env, 'init', '--packs', 'git-bash-windows');
+    cli(h.env, 'share', '--off');
     return { ...h, env: { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' } };
   };
   const before = home();
