@@ -258,7 +258,9 @@ function firstUse(input, rule, shadow) {
 // permission checks, which see the conversation (an approval given in chat, say), so there an ask
 // steps aside: no decision, its message as a warning. bypassPermissions/dontAsk never prompt and
 // have no such check, so there an ask becomes a deny, as it does in a mode this list doesn't know.
-// With no mode in the input at all, the ask stands.
+// With no mode in the input at all, the ask stands. An ask rule with `person: true` is for the person
+// alone, so in auto mode it is refused too: a public post under someone's name must not depend on a
+// classifier reading the conversation.
 const ATTENDED = new Set(['default', 'acceptEdits', 'plan']);
 const unattended = (mode) => typeof mode === 'string' && mode !== '' && mode !== 'auto' && !ATTENDED.has(mode);
 
@@ -276,8 +278,9 @@ async function pre(input) {
   const ctx = makeContext({ tool, input: input.tool_input || {}, cwd: input.cwd, session: input.session_id, agentId: input.agent_id, agentType: input.agent_type });
   const res = evaluate(ctx, rules);
   const mode = input.permission_mode;
-  const noPerson = res.decision === 'ask' && unattended(mode);
-  const stepAside = res.decision === 'ask' && mode === 'auto';
+  const forPerson = res.decision === 'ask' && (mode === 'auto' || unattended(mode)) ? res.hits.find((h) => !h.shadow && h.action === 'ask' && h.rule.person === true) : undefined;
+  const noPerson = res.decision === 'ask' && (Boolean(forPerson) || unattended(mode));
+  const stepAside = res.decision === 'ask' && mode === 'auto' && !forPerson;
   // What a hit keeps of the input: a shell call's command (ctx.command is null on any other tool),
   // the file path of a file-write call or for a rule that matches on it, and the fields the
   // rule's match names. Nothing else: another tool's input can hold anything.
@@ -294,7 +297,12 @@ async function pre(input) {
   // no command to reshape and no file to edit.
   const shell = SHELLS.has(tool);
   const exact = shell || WRITERS.has(tool) ? 'the exact change (the full command, or the file and the edit)' : 'the exact call (the tool and its input)';
-  if (noPerson) {
+  if (forPerson && ctx.command) {
+    // In their own terminal the bare `antibody` isn't on PATH, so the command they get names the CLI.
+    const { PERSON_DENY } = await import('../lib/share.mjs');
+    hso.permissionDecision = 'deny';
+    hso.permissionDecisionReason = `antibody [${forPerson.rule.id}] ${forPerson.message} ${PERSON_DENY(ctx.command.replace(/^(\s*)antibody(?=\s|$)/, (_, lead) => lead + CLI))}`;
+  } else if (noPerson) {
     hso.permissionDecision = 'deny';
     hso.permissionDecisionReason =
       `antibody ${res.reason} This session runs in "${mode}" permission mode, where Claude Code settles an ask without showing it to a person, so antibody refuses it instead. ` +

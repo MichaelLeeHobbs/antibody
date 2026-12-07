@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, norm, paths } from '../../lib/config.mjs';
 import { flagValue, hasFlag } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
+import { SUBMIT_RULE } from '../../lib/share.mjs';
 
 const under = (p, dir) => {
   const a = norm(p);
@@ -184,6 +185,26 @@ export default [
     cases: {
       fire: ['antibody bug --submit /tmp/b.md --title "x"', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.4.0/bin/antibody.mjs" bug --submit b.md --title x', 'gh issue create --repo MichaelLeeHobbs/antibody --title x --body-file b.md', { tool: 'PowerShell', command: 'antibody bug --submit b.md --title x' }],
       pass: ['antibody bug --out /tmp/b.md', 'antibody bug --event e123abc456', 'gh issue create --repo someone/else --title x', 'gh issue list --repo MichaelLeeHobbs/antibody'],
+    },
+  },
+  {
+    // A field report posts under the person's name, so it is theirs to send: `person` refuses it in auto
+    // mode too, where an ask would otherwise be left to Claude Code's own checks.
+    id: 'core.confirm-share',
+    tools: ['Bash', 'PowerShell'],
+    action: 'ask',
+    person: true,
+    message: SUBMIT_RULE,
+    check(ctx) {
+      const sends = ctx.stages.some((st) => {
+        const i = antibodyAt(st);
+        return i >= 0 && st.argv[i + 1] === 'share' && st.argv.includes('--submit');
+      });
+      return sends ? { action: 'ask', message: this.message } : null;
+    },
+    cases: {
+      fire: ['antibody share --submit /tmp/r.md', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --submit r.md', { tool: 'PowerShell', command: 'antibody share --submit r.md' }, 'cd /tmp && antibody share --submit r.md'],
+      pass: ['antibody share', 'antibody share --out /tmp/r.md', 'antibody share --days 14 --out r.md', 'antibody bug --submit b.md --title x', 'cat r.md'],
     },
   },
   {

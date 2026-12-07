@@ -14,6 +14,7 @@ import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } fro
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
+import { CHANGED, NOT_DRAFT, POSTING, SENT, THANKS, WRITTEN, parseDraft, recordSent, rescrubbed, reportTitle, shareDraft } from '../lib/share.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, runChecks } from '../lib/proposals.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -63,6 +64,13 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   bug --submit <file> --title <title>   file the draft on GitHub with gh. A person asks for this;
                                         antibody asks them before it runs (in auto mode,
                                         Claude Code's own permission checks decide)
+  share [--days N] [--out <file>]       draft a field report for antibody's maintainer: how well it
+                                        worked here over the last N days (default 7), the rules it
+                                        used most, the problems your sessions ran into, and what in
+                                        antibody isn't working. It names your local rules and issues
+  share --submit <file>                 send the draft as a public issue on antibody's repository
+                                        from your GitHub account, with gh. Only the person runs this:
+                                        a session that can't ask them is refused
   note [<event id> | --rule <rule id>] [--type fix|test|intended] <text...>
                                         answer a failure, stall or block: what fixed (or caused) it
                                         (fix, the default), or that it was a test, lint or typecheck
@@ -392,6 +400,44 @@ async function main() {
         return;
       }
       say(bugDraft(opt('--event'), opt('--issue'), opt('--out')));
+      return;
+    }
+
+    case 'share': {
+      if (args.includes('--submit')) {
+        const file = opt('--submit') || fail('Usage: share --submit <file>');
+        let raw;
+        try { raw = readFileSync(file, 'utf8'); } catch { fail(NOT_DRAFT(file)); }
+        const d = parseDraft(raw) || fail(NOT_DRAFT(file));
+        // What the person read is what posts: a draft the scrub would change is written back and not sent.
+        const clean = rescrubbed(d);
+        if (clean !== raw) {
+          writeFileSync(file, clean);
+          fail(CHANGED(file));
+        }
+        const { manual, problem } = ghReady(file);
+        if (problem) fail(problem);
+        const who = gh('api', 'user', '--jq', '.login');
+        const login = (who.stdout || '').trim();
+        if (who.status !== 0 || !login) fail(`gh couldn't say which GitHub account would post: ${(who.stderr || who.stdout || '').trim()}\n${manual}`);
+        const title = reportTitle(d.from, d.to);
+        say(POSTING(login, title));
+        const r = gh('issue', 'create', '--repo', REPO, '--title', title, '--body-file', file);
+        if (r.status !== 0) fail(`gh issue create failed: ${(r.stderr || r.stdout).trim()}\n${manual}`);
+        const url = r.stdout.trim();
+        recordSent(url);
+        say(SENT(url));
+        say(THANKS);
+        return;
+      }
+      const n = Number(opt('--days', '7'));
+      if (!Number.isInteger(n) || n < 1 || n > 90) fail('--days takes a whole number of days, from 1 to 90.');
+      const out = opt('--out');
+      let d;
+      try { d = await shareDraft({ days: n, ...(await loadRules()) }); } catch (e) { fail(e.message); }
+      if (!out) { say(d.text); return; }
+      writeFileSync(out, d.text);
+      say(`${WRITTEN(out, d.title)}\n\n${d.text}`);
       return;
     }
 
