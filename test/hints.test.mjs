@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, addRule, call, cli, events, hook, pre, tempHome } from './helpers.mjs';
 import { format, judge, rose } from '../lib/hints.mjs';
@@ -685,6 +685,8 @@ test('report has no Hints section when no rule is a hint', () => {
 
 test('note --rule ties a note to that rule\'s newest event, in this folder first, so the report counts it as a dispute', () => {
   const h = home(hintRule(), warnAll);
+  // The CLI's working directory is the resolved path (macOS's temp folder sits behind a symlink).
+  h.dir = realpathSync(h.dir);
   const here = { cwd: h.dir };
   twg(h, undefined, { ...SUB, ...here });
   twg(h, undefined, { agent_id: 'a2', agent_type: 'Explore', cwd: '/elsewhere' });
