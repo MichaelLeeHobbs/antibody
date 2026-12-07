@@ -82,6 +82,53 @@ test('redact leaves prose after "token:" alone', () => {
   assert.equal(redact('error: secret: required'), 'error: secret: required');
 });
 
+test('redact leaves prose with trailing punctuation or a hyphen after "key:" alone', () => {
+  for (const s of ['Error: secret: required.', 'token: expired.', 'password: incorrect!', 'error: token: invalid)', 'secret: not-found', 'core.no-token: enforce.']) assert.equal(redact(s), s);
+});
+
+test('redact: a password holding a raw @ is taken up to the last @ before the host', () => {
+  hidden('git clone https://user:p@ss@example.com/r.git', 'ss@', 'git clone https://user:[REDACTED]@example.com/r.git');
+});
+
+test('redact: -p<value> after a mysql reached by a Windows path', () => {
+  hidden('C:\\mysql\\bin\\mysql.exe -uroot -phunter2', 'hunter2', 'C:\\mysql\\bin\\mysql.exe -uroot -p[REDACTED]');
+});
+
+test('redact leaves the -p port of an ssh that sshpass runs', () => {
+  for (const s of ['sshpass -e ssh -p 2222 user@host', 'sshpass -f ~/.pw ssh -p 22 host']) assert.equal(redact(s), s);
+  hidden('sshpass -v -p hunter2 ssh host', 'hunter2', 'sshpass -v -p [REDACTED] ssh host');
+});
+
+test('redact leaves variables whose name only mentions a credential', () => {
+  const names = ['TOKEN_LIMIT=5', 'TOKEN_COUNT=100', 'ACCESS_TOKEN_TTL=3600', 'JWT_SECRET_LENGTH=32', 'MY_TOKEN_URL=https://example.com/t', 'OAUTH_TOKEN_ENDPOINT=https://example.com/o', 'GH_TOKEN_SCOPES=repo', 'API_KEY_FILE=/run/secrets/key', 'GOOGLE_APPLICATION_CREDENTIALS=/path/key.json', 'AWS_SHARED_CREDENTIALS_FILE=~/.aws/credentials', 'AUTH_KEY_ID=abc123', 'GITHUB_PAT_EXPIRES=2026-01-01', 'SECRET_SANTA=yes', 'NO_PASSWORD=1', 'MAX_TOKEN=4096'];
+  for (const s of names) assert.equal(redact(`${s} run`), `${s} run`);
+  for (const n of ['SECRET_KEY_BASE', 'AWS_SECRET_ACCESS_KEY', 'GITHUB_TOKEN', 'NPM_TOKEN', 'DB_PASSWORD', 'PGPASSWORD', 'MYSQL_PWD', 'GITHUB_PAT']) hidden(`${n}=v4lue9 run`, 'v4lue9', `${n}=[REDACTED] run`);
+});
+
+// trim() redacts error text before cutting it to 2000 characters, so a pattern must stay linear.
+test('redact takes linear time on long text', () => {
+  const hex = Array.from({ length: 100000 }, (_, i) => '0123456789abcdef'[(i * 31) % 16]).join('');
+  const inputs = ['a'.repeat(100000), hex, 'mysql '.repeat(16667), 'sshpass '.repeat(12500), 'ab://'.repeat(20000), '-----BEGIN PRIVATE KEY-----'.repeat(4000)];
+  const t = Date.now();
+  for (const s of inputs) redact(s);
+  const ms = Date.now() - t;
+  assert.ok(ms < 200, `redact took ${ms} ms`);
+});
+
+test('a private key with a header line is still redacted whole', () => {
+  const key = '-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00FF\n\nMIIEow-x+y/z==\n-----END RSA PRIVATE KEY-----';
+  assert.equal(redact(`key: ${key} done`), 'key: [REDACTED] done');
+});
+
+test('scrub takes linear time on a long run of backslashes or slashes', () => {
+  const t = Date.now();
+  const win = { home: 'C:\\Users\\Alice', platform: 'win32' };
+  scrub(`C:${'\\'.repeat(100000)}`, win);
+  scrub('/'.repeat(100000), win);
+  const ms = Date.now() - t;
+  assert.ok(ms < 200, `scrub took ${ms} ms`);
+});
+
 test('redact leaves a rule id ending in -token or -secret with its state', () => {
   for (const s of ['core.no-token: enforce', 'local.api-secret: shadow', '{"ruleState":{"x.no-token":"enforce","y.secret":"retired"}}']) assert.equal(redact(s), s);
 });
@@ -116,6 +163,18 @@ test('scrub replaces a Windows home folder in all five spellings, ignoring case'
 test('scrub replaces the home folder inside an event turned into JSON', () => {
   const out = scrub({ command: 'type C:\\Users\\Alice\\x.txt', file: 'c:/users/alice/y' }, WIN);
   assert.ok(!/alice/i.test(out), out);
+});
+
+test('scrub replaces a home folder escaped more than once', () => {
+  const twice = scrub({ error: JSON.stringify({ filePath: 'C:\\Users\\Alice\\x.txt' }) }, WIN);
+  assert.ok(!/alice/i.test(twice), twice);
+  const slashEscaped = scrub('{"p":"C:\\/Users\\/Alice\\/x"}', WIN);
+  assert.ok(!/alice/i.test(slashEscaped), slashEscaped);
+});
+
+test('scrub leaves text alone when the home folder is the root', () => {
+  const s = '-rw-r--r-- 1 root 0 /etc/passwd a-b /';
+  assert.equal(scrub(s, { home: '/', platform: 'linux' }), s);
 });
 
 test('scrub replaces the home folder as Claude Code encodes it in a projects folder name', () => {
