@@ -114,17 +114,24 @@ function startedAt(input) {
   }
 }
 
-// Old markers are swept now and then: those of calls that never reported back, and the hint markers
-// of agents that are long gone (a folder's time is that of its newest marker).
+// Old markers are swept now and then, each folder after the age its markers stop mattering at. A
+// marker's time is when it was last written (a hint folder's, that of its newest marker). Plans and
+// Stop checks outlive a pause, since a session can be resumed; a background task's marker gives a
+// stall its command and run time. Snapshots are the review's, and files at the top of state (the
+// tools index, the review and update checks) are each one file, so neither is swept. A folder added
+// here later must be listed to be swept.
+const SWEEP_DAYS = { calls: 2, hints: 2, sessions: 2, bg: 7, plans: 14, stop: 14 };
 function sweep() {
   if (Math.random() > 0.05) return;
-  const old = Date.now() - 2 * 864e5;
-  for (const sub of ['calls', 'hints']) {
+  for (const [sub, days] of Object.entries(SWEEP_DAYS)) {
+    const old = Date.now() - days * 864e5;
     try {
       const dir = join(paths().state, sub);
       for (const f of readdirSync(dir)) {
-        const p = join(dir, f);
-        if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        try {
+          const p = join(dir, f);
+          if (statSync(p).mtimeMs < old) rmSync(p, { recursive: true, force: true });
+        } catch {}
       }
     } catch {}
   }
