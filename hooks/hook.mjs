@@ -357,7 +357,7 @@ async function post(input) {
     const r = input.tool_response;
     const bgId = r && typeof r === 'object' && typeof r.backgroundTaskId === 'string' ? r.backgroundTaskId : null;
     const id = bgId || (ti.run_in_background ? (typeof r === 'string' ? r : JSON.stringify(r ?? '')).match(BG_ID)?.[1] : null);
-    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: Date.now(), how: ti.run_in_background ? 'asked' : 'moved', command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
+    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {

@@ -106,7 +106,7 @@ test('PostToolUseFailure: logs, classifies noise, and hands back a known fix', (
   h.done();
 });
 
-test('stalls: a killed background task and an interrupted call are both logged', () => {
+test('stalls: a killed background task and an interrupted call are both logged', async () => {
   const h = tempHome();
   cli(h.env, 'init');
   // Started in the background on purpose: its stop is logged as intended, with its command, and asks nothing.
@@ -125,7 +125,13 @@ test('stalls: a killed background task and an interrupted call are both logged',
   const stalls = events(h.env).filter((e) => e.kind === 'stall');
   assert.deepEqual(stalls.map((e) => [e.command, e.how, e.auto]), [['npx tsx watch server.ts', 'asked', 'intended'], ['pnpm gate', 'moved', undefined], [undefined, undefined, undefined]]);
   assert.ok(stalls.every((e) => e.ranMs === undefined || typeof e.ranMs === 'number'));
-  assert.equal(events(h.env, { all: true }).filter((e) => e.kind === 'said' && e.what === 'stall').length, 2, 'T5: two stall prompts, not three');
+  // On this seeded folder, friction counts two stall prompts (not three), and the report leaves the
+  // stop that was logged as intended out of what needs covering and out of the stall note rate.
+  const { measure } = await import('../lib/friction.mjs');
+  assert.equal(measure(events(h.env, { all: true }), { days: 1 }).t4.what.stall.n, 2);
+  const rep = cli(h.env, 'report', '--days', '7').out;
+  assert.match(rep, /- stalls: 0 of 2 noted/);
+  assert.doesNotMatch(rep.split('## Stalls and interrupts')[1].split('\n## ')[0], /npx tsx watch/);
 
   const c = call('Bash', { command: 'grep -n foo $EMPTY' });
   hook(h.env, { hook_event_name: 'PreToolUse', ...c });
