@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, addRule, call, cli, events, hook, pre, tempHome } from './helpers.mjs';
 import { format, judge, rose } from '../lib/hints.mjs';
@@ -706,13 +706,24 @@ test('note --rule ties a note to that rule\'s newest event, in this folder first
   assert.match(report, /twg\.keys \[enforce hint\][^\n]*\n  disputed: wrong here: this twg takes --id/);
   assert.match(report, /twg\.all \[enforce warn\][^\n]*\n  disputed: listing all is what I need/);
 
+  const main = events(h.env).filter((e) => e.kind === 'hint').at(-1);
+  assert.deepEqual([main.rule, main.agent_id, main.cwd], ['twg.keys', undefined, h.dir], 'that call brought the main session its hint, in this folder');
+  assert.match(cli(h.env, 'note', '--rule', 'twg.keys', 'everything', 'here', 'is', 'wrong', { cwd: h.dir }).out, new RegExp(`noted on ${main.id}`), 'the newest of its events here; with --rule a first word like "everything" is text, not an event id');
+  assert.match(cli(h.env, 'note', 'elsewhere', 'it', 'works', { cwd: h.dir }).out, new RegExp(`noted on ${failure.id}`), 'nor is it without --rule: only the shape of a real id is');
+  assert.deepEqual(events(h.env).filter((e) => e.kind === 'note').slice(-2).map((e) => e.text), ['everything here is wrong', 'elsewhere it works']);
+
+  const old = Date.now() - 3 * DAY;
+  appendFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), JSON.stringify({ id: `e${old.toString(36)}beef`, ts: new Date(old).toISOString(), kind: 'hint', rule: 'twg.old', session_id: 'test-session' }) + '\n');
+  assert.match(cli(h.env, 'note', '--rule', 'twg.old', 'a long session disputes it on day 3').out, new RegExp(`noted on e${old.toString(36)}beef`), 'a hint comes once a session, so a dispute reaches back 7 days');
+
   const none = cli(h.env, 'note', '--rule', 'twg.nope', 'x');
   assert.equal(none.code, 1);
-  assert.match(none.err, /twg\.nope has no event in the last day/);
-  const both = cli(h.env, 'note', mine.id, '--rule', 'twg.keys', 'x');
-  assert.equal(both.code, 1);
-  assert.match(both.err, /not both/);
+  assert.match(none.err, /twg\.nope has no event in the last 7 days/);
+  const typed = cli(h.env, 'note', '--rule', 'twg.keys', '--type', 'intended', 'x');
+  assert.equal(typed.code, 1, 'the report lists only fix notes as disputes');
+  assert.match(typed.err, /is a fix note/);
+  assert.equal(cli(h.env, 'note', '--rule', 'twg.keys', 'test:', 'x').code, 1, 'the prefix too');
   assert.equal(cli(h.env, 'note', 'x', '--rule').code, 1, '--rule with no id');
-  assert.equal(events(h.env).filter((e) => e.kind === 'note').length, 4, 'a refused note is not logged');
+  assert.equal(events(h.env).filter((e) => e.kind === 'note').length, 7, 'a refused note is not logged');
   h.done();
 });
