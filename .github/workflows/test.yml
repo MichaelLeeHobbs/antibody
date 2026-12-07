@@ -10,6 +10,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [18, 22]
+        # A macOS job that waits ~15 min without a runner is cancelled and fails the run (#101).
+        exclude:
+          - os: macos-latest
+            node: 18
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
