@@ -11,6 +11,8 @@ const under = (p, dir) => {
   return a === b || a.startsWith(b + '/');
 };
 const home = () => norm(claudeDir());
+// Where antibody's subcommand sits in a stage that runs its CLI, bare or through node; -1 in any other stage.
+const antibodyAt = (st) => (st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1);
 const tildeOf = (p) => norm(p).replace(home(), '~/.claude');
 
 // A path as the shell would see it: ~ and $HOME expanded, relative paths taken from the directory the
@@ -172,7 +174,7 @@ export default [
     message: 'This files a public GitHub issue about antibody. The person asks for that and reads the draft first, so antibody asks them before it goes out.',
     check(ctx) {
       const files = ctx.stages.some((st) => {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         if (i >= 0) return st.argv[i + 1] === 'bug' && st.argv.includes('--submit');
         // gh straight at antibody's repo, as a way around the bug command.
         return st.name === 'gh' && st.argv[1] === 'issue' && st.argv[2] === 'create' && /michaelleehobbs\/antibody\b/i.test(st.argv.join(' '));
@@ -191,7 +193,7 @@ export default [
     message: 'This tells antibody the person has read what changed in the update, which stops the notice in every session. Only the person can say that, so antibody asks them.',
     check(ctx) {
       const seen = ctx.stages.some((st) => {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         return i >= 0 && st.argv[i + 1] === 'whats-new' && st.argv.includes('--seen');
       });
       return seen ? { action: 'ask', message: this.message } : null;
@@ -210,7 +212,7 @@ export default [
       // Patches to antibody's own files are the review's to apply; only the others need a person.
       const person = [];
       for (const st of ctx.stages) {
-        const i = st.name === 'antibody' ? 0 : st.name === 'node' ? st.argv.findIndex((a) => /antibody(\.mjs)?$/i.test(a)) : -1;
+        const i = antibodyAt(st);
         // With no proposal named it only lists them; --dry-run only shows the diff.
         if (i < 0 || st.argv[i + 1] !== 'apply' || st.argv.length <= i + 2 || st.argv.includes('--dry-run')) continue;
         const [date, n] = st.argv.slice(i + 2);

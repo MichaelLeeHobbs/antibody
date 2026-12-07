@@ -3,9 +3,11 @@
 import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, lastReview, paths, pluginDisabled } from '../lib/config.mjs';
+import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, scrub, signature } from '../lib/events.mjs';
 import { crashes, friction } from '../lib/friction.mjs';
+import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
@@ -129,9 +131,6 @@ function saveRuleState(id, state) {
   writeFileSync(file, JSON.stringify(c, null, 2) + '\n');
   return 'config.json ruleState';
 }
-
-// The event kinds a rule logs when it acts. A hint acts once per agent, so its hits are deliveries.
-const RULE_HITS = ['block', 'ask', 'warn', 'rewrite', 'hint', 'shadow'];
 
 // replay: the logged calls the rules can judge again. A shell call needs its command. Any other
 // tool's call needs what the log kept of it: its input (a failure), its file, or being a rule hit,
@@ -291,15 +290,7 @@ async function main() {
       failing.length ? failing.forEach(([r, f]) => bad(`rule ${r.id}: ${f.length} case(s) fail; run: ${CLI} test`)) : ok('every rule passes its own cases');
       const untested = rules.filter((r) => !(r.cases?.fire || []).length);
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
-      const settings = join(claudeDir(), 'settings.json');
-      if (existsSync(settings)) {
-        const s = readText(settings);
-        try {
-          const j = JSON.parse(s);
-          const en = Object.entries(j.enabledPlugins || {}).find(([k]) => k.startsWith('antibody@'));
-          if (en && en[1] === false) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
-        } catch {}
-      }
+      if (pluginDisabled()) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
       const last = lastReview();
       if (!last || Date.now() - Date.parse(last) >= 2 * 864e5) say(`note  the review last ran ${last || 'never'}; it's meant to run daily: ${CLI} schedule`);
       else ok(`the review last ran ${last}`);
@@ -393,10 +384,8 @@ async function main() {
       if (submit) {
         const title = opt('--title') || fail('Give the issue a title: --title "<title>"');
         if (!existsSync(submit)) fail(`No file ${submit}`);
-        const gh = (...a) => spawnSync('gh', a, { encoding: 'utf8', shell: false });
-        const manual = `Paste ${submit} into a new issue at https://github.com/${REPO}/issues/new instead.`;
-        if (gh('--version').status !== 0) fail(`gh isn't installed. ${manual}`);
-        if (gh('auth', 'status').status !== 0) fail(`gh isn't signed in (run: gh auth login). ${manual}`);
+        const { manual, problem } = ghReady(submit);
+        if (problem) fail(problem);
         const r = gh('issue', 'create', '--repo', REPO, '--title', title, '--body-file', submit);
         if (r.status !== 0) fail(`gh issue create failed: ${(r.stderr || r.stdout).trim()}\n${manual}`);
         say(`Filed: ${r.stdout.trim()}`);
@@ -514,10 +503,9 @@ async function main() {
     case 'rules': {
       const want = opt('--state');
       const { rules } = await loadRules();
-      const events = readEvents({ since: days(30), kinds: RULE_HITS });
+      const hits = ruleHits(readEvents({ since: days(30), kinds: RULE_HITS }));
       for (const r of rules.filter((x) => !want || x.state === want)) {
-        const ev = events.filter((e) => e.rule === r.id);
-        say(`${r.state.padEnd(8)} ${r.action.padEnd(7)} ${String(ev.length).padStart(4)} hits  ${r.id}  (${r.source}${r.pack ? ':' + r.pack : ''})`);
+        say(`${r.state.padEnd(8)} ${r.action.padEnd(7)} ${String(hits.get(r.id).events.length).padStart(4)} hits  ${r.id}  (${r.source}${r.pack ? ':' + r.pack : ''})`);
       }
       return;
     }
@@ -904,8 +892,7 @@ function report(n, { rules, errors }) {
   // A failure that matched a known issue was asked for a note only if the known fix failed, and the
   // hooks never chase it, so it would count against the rate by design.
   const everyIssue = listIssues({ archived: true });
-  const allFailed = events.filter((e) => e.kind === 'failure' || e.kind === 'timeout');
-  const failed = allFailed.filter((e) => !findMatches(e, everyIssue).length);
+  const { all: allFailed, unmatched: failed } = failures(events, everyIssue);
   rate('failures', failed);
   rate('failures with a recovery', failed.filter((e) => recoveryOf.has(e.id)));
   rate('stalls', events.filter((e) => e.kind === 'stall'));
@@ -949,7 +936,7 @@ function report(n, { rules, errors }) {
 
   p();
   p('## Issues');
-  const st = issues.map((i) => [i, status(i, all90), sightings(i, events)]);
+  const st = issueRows(issues, all90, events).map((r) => [r.issue, r.status, r.sightings]);
   p(`${issues.length} issues: ${count(st, ([, s]) => s).map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}.`);
   for (const [i, s, c] of st.filter(([, s]) => s === 'recurring')) p(`- RECURRING ${i.id} ${i.title} (${c}x this period): the fix did not hold; strengthen it`);
   for (const [i, , c] of st.filter(([, s]) => s === 'open')) p(`- open ${i.id} ${i.title}${c ? ` (${c}x this period)` : ''}`);
@@ -958,12 +945,10 @@ function report(n, { rules, errors }) {
 
   p();
   p('## Rules');
-  const acts = events.filter((e) => RULE_HITS.includes(e.kind));
+  const hits = ruleHits(events, byTarget);
   for (const r of rules) {
-    const ev = acts.filter((e) => e.rule === r.id);
+    const { events: ev, sessions: sess, disputed } = hits.get(r.id);
     if (!ev.length && r.state !== 'shadow') continue;
-    const sess = new Set(ev.map((e) => e.session_id)).size;
-    const disputed = ev.flatMap((e) => notesOn(e.id)).filter(isFix);
     let line = `- ${r.id} [${r.state} ${r.action}] ${ev.length} hits in ${sess} sessions`;
     if (r.state === 'shadow') {
       const { minHits, minSessions } = config().promote;
