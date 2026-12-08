@@ -28,7 +28,7 @@ antibody is a Claude Code plugin that gives Claude an immune system for its own 
   <img alt="On one install, Nov 2 to Dec 7 2026: 7 of 8 learned fixes cut their failures per 100 sessions by more than half; worktree command failures went from 99.1 to 1.5; over-cap subagent launches from 56.5 to 0; 51 root causes filed by the review, 6 since archived." src="docs/assets/stats-light.svg" width="100%">
 </picture>
 
-From the maintainer's own install, Nov 2 to Dec 7, 2026 (36 days, 1,502 failed tool calls in 255 sessions that logged an event), and from this repository at 0.11.1. One person's machine is not a benchmark; these are what that machine logged. A rate per 100 sessions counts only sessions that logged an event, since session starts were logged only from 0.11.0; before → after compares the time from an issue's first failure to its fix with the time from the fix to Dec 7, so it shows a change, not proof of cause.
+Measured on the maintainer's install, Nov 2 to Dec 7, 2026: 255 sessions, 1,502 failed tool calls.
 
 | | Number | Where it comes from |
 |---|---|---|
