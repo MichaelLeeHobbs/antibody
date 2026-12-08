@@ -1,21 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1000" height="252" viewBox="0 0 1000 252" role="img" aria-labelledby="t">
-<title id="t">antibody on one install (the maintainer's), Nov 2 to Dec 7 2026: 26 of 26 commands that would have hung on stdin refused before they ran; one learned fix took worktree command failures from 99.1 to 1.5 per 100 sessions; another took over-cap subagent launches from 56.5 to 0; 51 root causes learned by the daily review</title>
+<title id="t">antibody on one install (the maintainer's), Nov 2 to Dec 7 2026: 26 commands that would have hung on stdin refused before they ran; one learned fix took worktree command failures from 99.1 to 1.5 per 100 sessions; another took over-cap subagent launches from 56.5 to 0; 51 root causes filed by the review, 6 since archived</title>
 <rect x="0.5" y="0.5" width="999" height="251" rx="16" fill="#f6f8fa" stroke="#d0d7de"/>
 <rect x="35" y="24" width="222" height="156" rx="12" fill="#ffffff" stroke="#d0d7de"/>
-<text x="55" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="36" font-weight="800" letter-spacing="-1" fill="#cf222e">26 / 26</text>
-<text x="55" y="130" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#1f2328">stdin hangs refused</text>
-<text x="55" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">before they could hang</text>
+<text x="55" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="44" font-weight="800" letter-spacing="-1" fill="#1a7f64">26</text>
+<text x="55" y="130" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#1f2328">would-be stdin hangs</text>
+<text x="55" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">refused before they ran</text>
 <rect x="271" y="24" width="222" height="156" rx="12" fill="#ffffff" stroke="#d0d7de"/>
 <text x="291" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="36" font-weight="800" letter-spacing="-1" fill="#1a7f64">99.1→1.5</text>
 <text x="291" y="130" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#1f2328">worktree failures per</text>
 <text x="291" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">100 sessions, after a fix</text>
 <rect x="507" y="24" width="222" height="156" rx="12" fill="#ffffff" stroke="#d0d7de"/>
-<text x="527" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="44" font-weight="800" letter-spacing="-1" fill="#8250df">56.5→0</text>
+<text x="527" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="44" font-weight="800" letter-spacing="-1" fill="#1a7f64">56.5→0</text>
 <text x="527" y="130" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#1f2328">over-cap subagent launches</text>
 <text x="527" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">per 100 sessions, after a fix</text>
 <rect x="743" y="24" width="222" height="156" rx="12" fill="#ffffff" stroke="#d0d7de"/>
-<text x="763" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="44" font-weight="800" letter-spacing="-1" fill="#0969da">51</text>
-<text x="763" y="130" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#1f2328">root causes learned</text>
-<text x="763" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">by the daily review</text>
+<text x="763" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="44" font-weight="800" letter-spacing="-1" fill="#8250df">51</text>
+<text x="763" y="130" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#1f2328">root causes filed by</text>
+<text x="763" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">the review (6 since archived)</text>
 <text x="500" y="224" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="15.5" fill="#59636e">One install (the maintainer's), Nov 2 to Dec 7, 2026: 255 sessions, 1,502 failed calls logged.</text>
 </svg>
