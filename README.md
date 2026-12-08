@@ -17,6 +17,15 @@ And it's never just the once. It's the `--id` flag that was never a flag, for th
 
 antibody is a Claude Code plugin that gives Claude an immune system for its own tool mistakes. It catches a failure the first time, remembers the cure, and hands it back the next time, often before the bad command even runs. The `grep` that would have waited forever is refused before it runs, with a note telling Claude to name the file.
 
+**Quick start.** In a terminal:
+
+```
+claude plugin marketplace add MichaelLeeHobbs/antibody
+claude plugin install antibody@antibody
+```
+
+Then start a new Claude session, run `/antibody:setup`, and run the one command it prints in your own terminal. From then on, a command that would hang is refused before it runs, and once the daily review has learned a failure, the next one comes back with its fix: `Known issue AB-0007 (<title>): <the fix that worked>`. [Full install](#install), including the daily review.
+
 **[Real numbers](#does-it-work-real-numbers)** · **[How it works](#how-the-immune-system-works)** · **[Install](#install)** · **[Packs](#packs)** · **[Reference](#reference)**
 
 ## Does it work? Real numbers
