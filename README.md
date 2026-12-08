@@ -1,7 +1,9 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
-  <img alt="antibody: an immune system for Claude Code's tool mistakes. It catches a failed call once, learns the cure, and stops it next time, often before it runs. On one install, one learned fix took worktree command failures from 99.1 to 1.5 per 100 sessions. What Claude sees: grep with no file is refused before it can hang; tail -5 a.log b.log is rewritten to tail -n 5; a Read of a missing file gets the tracked files with that name." src="docs/assets/hero-light.svg" width="100%">
+  <img alt="antibody: an immune system for Claude Code's tool mistakes. It catches a failed call once, learns the cure, and stops it next time, often before it runs. On one install, one learned fix took worktree command failures from 99.1 to 1.5 per 100 sessions. What Claude sees: grep with no file is refused before it can hang, with the reason and the fix; a cat > /dev/null that would hang is dropped from the front of a command and the rest runs; a Read of a missing file gets the tracked files with that name." src="docs/assets/hero-light.svg" width="100%">
 </picture>
+
+# antibody 🦠💉
 
 > **You:** It's been eleven minutes. What's going on?
 >
@@ -23,31 +25,31 @@ antibody is a Claude Code plugin that gives Claude an immune system for its own 
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/stats-dark.svg">
-  <img alt="On one install, Nov 2 to Dec 7 2026: 26 commands that would have hung refused before they ran; worktree command failures down from 99.1 to 1.5 per 100 sessions after a learned fix; over-cap subagent launches down from 56.5 to 0; 51 root causes filed by the review, 6 since archived." src="docs/assets/stats-light.svg" width="100%">
+  <img alt="On one install, Nov 2 to Dec 7 2026: 7 of 8 learned fixes cut their failures per 100 sessions by more than half; worktree command failures went from 99.1 to 1.5; over-cap subagent launches from 56.5 to 0; 51 root causes filed by the review, 6 since archived." src="docs/assets/stats-light.svg" width="100%">
 </picture>
 
-From the maintainer's own install, Nov 2 to Dec 7, 2026 (36 days, 255 sessions, 1,502 failed tool calls logged), and from this repository at 0.11.1. One person's machine is not a benchmark; these are what that machine logged.
+From the maintainer's own install, Nov 2 to Dec 7, 2026 (36 days, 1,502 failed tool calls in 255 sessions that logged an event), and from this repository at 0.11.1. One person's machine is not a benchmark; these are what that machine logged. A rate per 100 sessions counts only sessions that logged an event, since session starts were logged only from 0.11.0; before → after compares the time from an issue's first failure to its fix with the time from the fix to Dec 7, so it shows a change, not proof of cause.
 
 | | Number | Where it comes from |
 |---|---|---|
-| Hangs stopped | 26 commands that would have waited on stdin forever, refused before they ran; all 26 still refused (or rewritten to a safe form) by today's rules | event log; `antibody friction` G1 |
-| Fixes that held | failures per 100 sessions, before → after the learned fix: compound commands in an isolated worktree 99.1 → 1.5; subagent launches past the concurrency cap 56.5 → 0; `git show` paths mangled by Git Bash 13.3 → 0; shell `grep` on a guessed path 59.3 → 10.4 | `antibody friction` G3 |
+| Fixes that held | 7 of the 8 fixes `antibody friction` lists cut their failures per 100 sessions by more than half. Four of them: compound commands in an isolated worktree 99.1 → 1.5 (114 failures in 115 sessions, then 2 in 134); subagent launches past the concurrency cap 56.5 → 0; `git show` paths mangled by Git Bash 13.3 → 0; shell `grep` on a guessed path 59.3 → 10.4 | `antibody friction` G3 |
 | A fix that didn't | `cat`/`ls` on guessed paths: 62.6 → 59. Rules can't stop a wrong guess. Since 0.11.0 a Read, Grep or Glob on a missing path gets the tracked files with that name; shell `cat` and `ls` don't yet | `antibody friction` G3 |
+| Hangs stopped | 26 commands that would have waited on stdin until killed, refused before they ran. 21 of them were a do-nothing `cat > /dev/null` in front of the real work, which 0.11.0 now drops so the rest runs; the other 5 are still refused | event log; [CHANGELOG](CHANGELOG.md) 0.11.0 |
 | Learning | 51 root causes filed (6 since archived) and 13 local rules written by 23 review runs | data folder; `antibody issues`, `antibody rules` |
-| Answers | failures answered with a one-line note: 29% when asked only at the failure (Nov 25 to Dec 2), 88% since antibody also asks when the fix runs and at the end of the turn (last 7 days) | [CHANGELOG](CHANGELOG.md) 0.10.0; `antibody report` |
-| Cost | the hook adds 5 ms over Node's own 49 ms start on an uncovered call, 25 ms on a covered one | [docs/design.md](docs/design.md) (medians of 15 runs, one Windows machine) |
+| Answers | 88% of failures answered with a one-line note in the last 7 days (failures that matched a known issue, or that the hook classed as a test run or a probe, aren't asked about and aren't counted) | `antibody report` |
+| Cost | each hook run is a Node process: 54 ms for a tool no rule names, 74 ms for a covered one (every shell and file-write call), of which Node's own start is 49 ms; a shell call also runs the after-call hook | [docs/design.md](docs/design.md) (medians of 15 runs, one Windows machine) |
 | Tested | 327 tests, all passing; CI runs them on Linux, macOS and Windows | `node test/run.mjs` |
 
 ## How the immune system works
 
 | Stage | What antibody does |
 |---|---|
-| 🔬 **Capture** | Hooks log every failed, interrupted, timed-out or slow tool call, and the session answers each with a one-line note. |
-| 🧠 **Recall** | A failure that matches a known issue gets its fix handed back in the same turn; a missing path gets the tracked files with that name. |
-| 🛡️ **Prevent** | Before a command runs, a rule can rewrite it, refuse it and name the right form, ask you, or warn. |
-| 💡 **Hint** | A lesson about one tool reaches an agent once, the first time it uses that tool, and is loaded nowhere else. |
-| 📚 **Learn** | A daily review turns failures and notes into issues, rules and hints, each checked against its own test cases. |
-| 🧘 **Tolerate** | New rules start in shadow and act only once real traffic shows they're right; rules that misfire get demoted. |
+| **Capture** | Hooks log every failed, interrupted, timed-out or slow tool call, and the session answers each with a one-line note. |
+| **Recall** | A failure that matches a known issue gets its fix handed back in the same turn; a Read, Grep or Glob on a missing path gets the tracked files with that name. |
+| **Prevent** | Before a command runs, a rule can rewrite it, refuse it and name the right form, ask you, or warn. |
+| **Hint** | A lesson about one tool or command reaches an agent once, the first time it uses it, and is loaded nowhere else. |
+| **Learn** | A daily review turns failures and notes into issues, and into rules and hints that must pass their own test cases. |
+| **Tolerate** | New rules start in shadow and act only once real traffic shows they're right; rules that misfire get demoted. |
 
 <details>
 <summary>Each stage in full</summary>
@@ -76,13 +78,13 @@ You need Claude Code and Node 18 or later (CI runs the suite on Linux, macOS and
 
    `claude plugin list` should now show `antibody@antibody` as enabled. If adding the marketplace fails while cloning (git trying SSH without your keys), use `claude plugin marketplace add https://github.com/MichaelLeeHobbs/antibody.git`. In the terminal Claude UI, `/plugin install antibody@antibody` works too.
 
-2. **Start a new Claude session and run `/antibody:setup`.** The CLI and the desktop app's Code tab both work; they share `~/.claude`. Setup creates the data folder, checks the install, gives you one command, and asks once whether antibody may ask you weekly to send a field report (see [Field reports](#field-reports)).
+2. **Start a new Claude session and run `/antibody:setup`.** The CLI and the desktop app's Code tab both work; they share `~/.claude`. Setup creates the data folder, checks the install, gives you one command, and asks once whether antibody may ask you weekly to send a field report (see **Field reports** under [Reference](#reference)).
 
 3. **Run that command in your own terminal.** It looks like `node "<plugin folder>/bin/antibody.mjs" permissions --apply`. It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds antibody's permission entries and the line that loads its learned rules. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
 
 Then schedule the review daily: in the desktop app, a scheduled task with the prompt `/antibody:review`, the data folder as its folder, and permission mode Auto; otherwise `antibody schedule` prints an OS task. If the review hasn't run for two days, antibody reminds you.
 
-To do it all by hand instead, see [Setting up by hand](#setting-up-by-hand).
+To do it all by hand instead, see **Setting up by hand** under [Reference](#reference), which also has **Updating**.
 
 ## Packs
 
@@ -118,12 +120,12 @@ If a release needs something from you, the next session start says what, and kee
 <details>
 <summary>How the update check works</summary>
 
-Claude Code doesn't update plugins from marketplaces outside Anthropic's own, or light up the Update button for them, so antibody looks for a newer release itself: once a day, in its own process, a GET of `plugin.json` from GitHub. It tells you in up to 3 new sessions a day and never installs anything. From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off in [Network](#network).
+Claude Code doesn't update plugins from marketplaces outside Anthropic's own, or light up the Update button for them, so antibody looks for a newer release itself: once a day, in its own process, a GET of `plugin.json` from GitHub. It tells you in up to 3 new sessions a day and never installs anything. From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off as **Network** below says.
 
 An old `Bash(node ".../<version>/bin/antibody.mjs" *)` permission entry from before 0.3.0 stops matching after an update; `Bash(antibody *)` replaces it, and `antibody permissions` lists any that are left so you can delete them.
 </details>
 
-##### Updates without asking (optional)
+#### Updates without asking (optional)
 
 Claude Code can install new antibody releases by itself. We recommend leaving this off: antibody's code runs on every tool call, and with auto-update a new release runs before you've read what changed. If you want it anyway, use `/plugin` → Marketplaces → antibody → Enable auto-update in the terminal UI, or add `"autoUpdate": true` to the antibody entry under `extraKnownMarketplaces` in `~/.claude/settings.json`:
 
@@ -151,7 +153,7 @@ The new version loads in your next session. `DISABLE_AUTOUPDATER=1` or `DISABLE_
 2. **`antibody permissions`** lists what's missing: the permission entries for `~/.claude/settings.json` and the `@~/.claude/antibody/learned.md` line for `~/.claude/CLAUDE.md`. Add them by hand (merge the entries into your existing `allow` and `deny` lists), or run it again with `--apply`, in your own terminal, to back the files up and add them.
 3. **`antibody doctor`** checks the install.
 4. **Schedule the review daily** (see step 3 above). `antibody schedule` prints the command for your OS; it runs the `claude` CLI in Auto mode, which needs its own login. A daily run means a mistake Claude made today has a fix or a rule by tomorrow.
-5. **`antibody share --question`** asks once whether antibody may ask you weekly to send a field report; answer with `antibody share --on` or `--off`, or not at all (see [Field reports](#field-reports)). If you skip it, your first session start asks instead.
+5. **`antibody share --question`** asks once whether antibody may ask you weekly to send a field report; answer with `antibody share --on` or `--off`, or not at all (see **Field reports** below). If you skip it, your first session start asks instead.
 
 </details>
 
