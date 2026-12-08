@@ -40,14 +40,19 @@ From the maintainer's own install, Nov 2 to Dec 7, 2026 (36 days, 255 sessions, 
 
 ## How the immune system works
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/loop-dark.svg">
+  <img alt="The loop: 1 a tool call fails (a hang, a bad flag, a mangled heredoc); 2 the hook logs it and the session notes the fix; 3 the review writes an issue, plus a rule or hint in shadow; 4 the rule is promoted only when real traffic agrees; 5 next time the mistake is rewritten, refused, or its fix handed back. A rule that misfires is demoted; a fix that stops working climbs the ladder." src="docs/assets/loop-light.svg" width="100%">
+</picture>
+
 | Stage | What antibody does |
 |---|---|
-| 🔬 **Capture** | Hooks log every failed, interrupted, timed-out or slow tool call, and the session answers each with a one-line note. |
-| 🧠 **Recall** | A failure that matches a known issue gets its fix handed back in the same turn; a missing path gets the tracked files with that name. |
-| 🛡️ **Prevent** | Before a command runs, a rule can rewrite it, refuse it and name the right form, ask you, or warn. |
-| 💡 **Hint** | A lesson about one tool reaches an agent once, the first time it uses that tool, and is loaded nowhere else. |
-| 📚 **Learn** | A daily review turns failures and notes into issues, rules and hints, each checked against its own test cases. |
-| 🧘 **Tolerate** | New rules start in shadow and act only once real traffic shows they're right; rules that misfire get demoted. |
+| **Capture** | Hooks log every failed, interrupted, timed-out or slow tool call, and the session answers each with a one-line note. |
+| **Recall** | A failure that matches a known issue gets its fix handed back in the same turn; a Read, Grep or Glob on a missing path gets the tracked files with that name. |
+| **Prevent** | Before a command runs, a rule can rewrite it, refuse it and name the right form, ask you, or warn. |
+| **Hint** | A lesson about one tool reaches an agent once, the first time it uses that tool, and is loaded nowhere else. |
+| **Learn** | A daily review turns failures and notes into issues, rules and hints, each checked against its own test cases. |
+| **Tolerate** | New rules start in shadow and act only once real traffic shows they're right; rules that misfire get demoted. |
 
 <details>
 <summary>Each stage in full</summary>
