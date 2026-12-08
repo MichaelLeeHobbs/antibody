@@ -16,6 +16,6 @@
 <rect x="743" y="24" width="222" height="156" rx="12" fill="#ffffff" stroke="#d0d7de"/>
 <text x="763" y="90" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="44" font-weight="800" letter-spacing="-1" fill="#8250df">51</text>
 <text x="763" y="130" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#1f2328">root causes filed by</text>
-<text x="763" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">the review (6 since archived)</text>
+<text x="763" y="154" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="16" fill="#59636e">the review, 6 archived</text>
 <text x="500" y="224" text-anchor="middle" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="15.5" fill="#59636e">One install (the maintainer's), Nov 2 to Dec 7, 2026: 255 sessions, 1,502 failed calls logged.</text>
 </svg>
