@@ -1,4 +1,7 @@
-# antibody 🦠💉
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-dark.svg">
+  <img alt="antibody: an immune system for Claude Code's tool mistakes. It catches a failed call once, learns the cure, and stops it next time, often before it runs. On one install, one learned fix took its failures from 99.1 to 1.5 per 100 sessions. What Claude sees: grep with no file is refused before it can hang; tail -5 a.log b.log is rewritten to tail -n 5; a Read of a missing file gets the tracked files with that name." src="docs/assets/hero-light.svg" width="100%">
+</picture>
 
 > **You:** It's been eleven minutes. What's going on?
 >
