@@ -32,7 +32,7 @@ From the maintainer's own install, Nov 2 to Dec 7, 2026 (36 days, 255 sessions, 
 |---|---|---|
 | Hangs stopped | 26 commands that would have waited on stdin forever, refused before they ran; all 26 still refused (or rewritten to a safe form) by today's rules | event log; `antibody friction` G1 |
 | Fixes that held | failures per 100 sessions, before → after the learned fix: compound commands in an isolated worktree 99.1 → 1.5; subagent launches past the concurrency cap 56.5 → 0; `git show` paths mangled by Git Bash 13.3 → 0; shell `grep` on a guessed path 59.3 → 10.4 | `antibody friction` G3 |
-| A fix that didn't | `cat`/`ls` on guessed paths: 62.6 → 59. Rules can't stop a wrong guess, so 0.11.0 hands back the tracked files with that name instead | `antibody friction` G3 |
+| A fix that didn't | `cat`/`ls` on guessed paths: 62.6 → 59. Rules can't stop a wrong guess. Since 0.11.0 a Read, Grep or Glob on a missing path gets the tracked files with that name; shell `cat` and `ls` don't yet | `antibody friction` G3 |
 | Learning | 51 root causes filed (6 since archived) and 13 local rules written by 23 review runs | data folder; `antibody issues`, `antibody rules` |
 | Answers | failures answered with a one-line note: 29% when asked only at the failure (Nov 25 to Dec 2), 88% since antibody also asks when the fix runs and at the end of the turn (last 7 days) | [CHANGELOG](CHANGELOG.md) 0.10.0; `antibody report` |
 | Cost | the hook adds 5 ms over Node's own 49 ms start on an uncovered call, 25 ms on a covered one | [docs/design.md](docs/design.md) (medians of 15 runs, one Windows machine) |

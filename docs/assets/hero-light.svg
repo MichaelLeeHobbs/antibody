@@ -14,7 +14,7 @@
 <rect x="40" y="290" width="420" height="58" rx="10" fill="#dafbe1"/>
 <text x="56" y="328" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="27" font-weight="800" letter-spacing="-0.5" fill="#1a7f64">99.1 → 1.5</text>
 <text x="206" y="314" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#1f2328">worktree command failures per 100</text>
-<text x="206" y="334" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#59636e">sessions, before → after one learned fix</text>
+<text x="206" y="334" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#59636e">sessions before → after a fix, one install</text>
 <text x="40" y="376" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="14" fill="#818b98">Claude Code plugin  ·  MIT  ·  Node 18+  ·  Linux, macOS, Windows</text>
 <rect x="500" y="40" width="460" height="320" rx="12" fill="#ffffff" stroke="#d0d7de"/>
 <path d="M500.5 52 a11.5 11.5 0 0 1 11.5 -11.5 h436 a11.5 11.5 0 0 1 11.5 11.5 v22 h-459 z" fill="#eaeef2"/>
@@ -27,6 +27,7 @@
 <text x="520" y="206" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace" font-size="15" font-weight="600" fill="#1f2328">$ tail -5 a.log b.log</text>
 <rect x="520" y="220" width="101" height="23" rx="11.5" fill="#dafbe1"/><text x="530" y="237" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.6" fill="#1a7f64">REWRITTEN</text>
 <text x="638" y="237" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#59636e">ran: tail -n 5 a.log b.log</text>
+<text x="638" y="256" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace" font-size="12.5" fill="#818b98">(Git Bash pack)</text>
 <text x="520" y="282" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace" font-size="15" font-weight="600" fill="#1f2328">Read src/util/dates.ts  ✗ missing</text>
 <rect x="520" y="296" width="92" height="23" rx="11.5" fill="#fbefff"/><text x="530" y="313" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.6" fill="#8250df">RECALLED</text>
 <text x="630" y="313" font-family="ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace" font-size="14" fill="#59636e">Tracked files with that name:</text>
