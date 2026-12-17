@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, call, cli, events, hook, tempHome } from './helpers.mjs';
+import { printedBy } from '../lib/events.mjs';
 
 const LIMIT = 20000;
 const text = (n) => 'x'.repeat(n);
@@ -102,6 +103,27 @@ test('the after-call matcher covers Read by its exact name, and not Grep', () =>
   for (const tool of ['ReadMcpResourceTool', 'mcp__files__Read', 'Grep', 'Glob']) assert.ok(!re.test(tool), tool);
 });
 
+test('a large output is put down to a command only when no other in the call could have printed it', () => {
+  const by = (command, tool = 'Bash') => printedBy(tool, command);
+  for (const [command, name] of [
+    ['cd /r && cat src/big.ts', 'cat'],
+    ['echo A; cat a.ts; echo B; cat b.ts', 'cat'],
+    ['grep -rn foo src | sort | head -900', 'grep'],
+    ['npm run build > out.txt 2>&1; cat out.txt', 'cat'],
+    ['npm run build 2>&1', 'npm run'],
+    ['for f in a b; do cat "$f"; done', 'cat'],
+    ['cd /r && git log -p', 'git log'],
+    ['git status && cat src/big.ts', null],
+    ['cat src/big.ts; git status', null],
+    ['cd /r && grep -rn foo src && npm run build', null],
+    ['FOO=1', null],
+    ['', null],
+    [undefined, null],
+  ]) assert.equal(by(command), name, String(command));
+  assert.equal(by('Set-Location C:\\r; Get-Content a.txt', 'PowerShell'), 'get-content');
+  assert.equal(by('Get-Content a.txt | Select-Object -First 900', 'PowerShell'), 'get-content');
+});
+
 test('the report lists the costliest shapes, and nothing else counts a large output as trouble', () => {
   const h = setup();
   bash(h, 21000, {}, {}, 'git diff origin/main...HEAD');
@@ -112,14 +134,16 @@ test('the report lists the costliest shapes, and nothing else counts a large out
   read(h, 30000);
   read(h, 22000, { offset: 1 });
   bash(h, 25000, {}, {}, 'git diff main');
-  bash(h, 24000, {}, { session_id: 's2' }, 'cat src/a.ts');
+  bash(h, 24000, {}, { session_id: 's2' }, 'cd src && cat a.ts');
+  bash(h, 21500, {}, { session_id: 's2' }, 'cat a.ts; git status');
   const section = cli(h.env, 'report').out.split('## Large outputs\n')[1].split('\n\n')[0].split('\n');
-  assert.equal(section[0], '6 Read and shell results at or over the threshold (largeOutputChars, now 20,000) put 172,000 characters in the context of 2 sessions. 3 came with the hint; 2 came later in an agent that had it.');
+  assert.equal(section[0], '7 Read and shell results at or over the threshold (largeOutputChars, now 20,000) put 193,500 characters in the context of 2 sessions. 3 came with the hint; 3 came later in an agent that had it.');
   assert.deepEqual(section.slice(1), [
     '- Read, the whole file: 2x, 80,000 characters', '  largest (50,000): "/repo/big.ts"',
     '- Bash git diff: 2x, 46,000 characters', '  largest (25,000): "git diff main"',
-    '- Bash cat: 1x, 24,000 characters', '  largest (24,000): "cat src/a.ts"',
+    '- Bash cat: 1x, 24,000 characters', '  largest (24,000): "cd src && cat a.ts"',
     '- Read, a range: 1x, 22,000 characters', '  largest (22,000): "/repo/big.ts"',
+    '- Bash (which command printed it is not known): 1x, 21,500 characters', '  largest (21,500): "cat a.ts; git status"',
   ]);
   assert.match(cli(h.env, 'friction').out, /T4 characters said to the model: .*large-output 3x/);
   h.done();

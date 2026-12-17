@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, pluginDisabled, readUserConfig, updateUserConfig, writeWhole } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
-import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, redact, scrub, signature } from '../lib/events.mjs';
+import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, printedBy, readEvents, redact, scrub, signature } from '../lib/events.mjs';
 import { crashes, friction, num } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
@@ -1224,8 +1224,7 @@ function report(n, { rules, errors }) {
     const total = (xs) => xs.reduce((a, e) => a + e.chars, 0);
     const shape = (e) => {
       if (e.tool === 'Read') return e.input?.offset !== undefined || e.input?.limit !== undefined ? 'Read, a range' : 'Read, the whole file';
-      const [name, sub] = commandHead(e.tool, e.command).split(' ');
-      return `${e.tool} ${name}${/^[a-z][a-z-]*$/.test(sub || '') ? ` ${sub}` : ''}`;
+      return `${e.tool} ${printedBy(e.tool, e.command) || '(which command printed it is not known)'}`;
     };
     p();
     p('## Large outputs');

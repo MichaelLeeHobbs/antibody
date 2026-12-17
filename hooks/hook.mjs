@@ -430,8 +430,9 @@ function failure(input) {
   const hits = findMatches(ev);
   // A recovery is a later shell call that runs the same command, so only a shell call with a command
   // name is watched. The watch is one per agent: a failed Read armed it with no command, ended the
-  // watch on an earlier shell failure, and a later `FOO=1` read as its fix (#47). The after-call hook
-  // doesn't run on Read, Grep or Glob, so they get no recovery (decided on #47).
+  // watch on an earlier shell failure, and a later `FOO=1` read as its fix (#47). No Read,
+  // Grep or Glob gets a recovery (decided on #47): the after-call hook doesn't run on Grep or Glob,
+  // and on Read it leaves at once unless the result is large (#113).
   if (!interrupt && named(tool, command)) remember(input, ev, hits.length > 0, auto);
   if (auto && !hits.length) return;
   const lines = [];
