@@ -1,5 +1,5 @@
 // git-bash-windows: for Claude Code on Windows with Git Bash as the Bash tool. There, the tool's own
-// wrapping plus Git Bash mangle nested quotes, backslashes and backticks, and checkouts are CRLF.
+// wrapping plus Git Bash mangle nested quotes, backslashes and backticks.
 // Every refused shape has a file-based alternative, so nothing here leaves the model stuck.
 import { heredocs } from '../../lib/shell.mjs';
 
@@ -26,75 +26,6 @@ function bashExpands(raw) {
     if (c === '`' || (c === '$' && raw[i + 1] === '{')) return true;
   }
   return false;
-}
-
-// The sed scripts in a sed command's words (after `sed`): each -e/--expression value, or else the
-// first operand. A script read from a file (-f) can't be checked, so it isn't returned.
-function sedScripts(words) {
-  const out = [];
-  let operand = null;
-  for (let k = 0; k < words.length; k++) {
-    const m = words[k].masked;
-    // -ne, -Ee: flags ending in e take the script next. Not with i, whose -ie means backup suffix "e".
-    if (m === '-e' || m === '--expression' || /^-[a-hj-zA-Z]+e$/.test(m)) { if (words[k + 1]) out.push(words[++k].text); continue; }
-    if (m.startsWith('--expression=')) { out.push(words[k].text.slice('--expression='.length)); continue; }
-    if (m === '-f' || m === '--file' || m === '-l' || m === '--line-length') { k++; continue; }
-    if (m.startsWith('-') && m !== '-') continue;
-    if (operand === null) operand = words[k].text;
-  }
-  const usesFile = words.some((w) => /^(-f|--file)(=|$)/.test(w.masked));
-  return out.length ? out : operand !== null && !usesFile ? [operand] : [];
-}
-
-// A sed script's regexes (s patterns and /re/ addresses) and its command letters. Replacement text
-// and the `$` address (the last line) are left out: CRLF can't break either.
-function sedParts(s) {
-  const patterns = [];
-  let commands = '';
-  let i = 0;
-  const delimited = (d) => { let out = ''; while (i < s.length && s[i] !== d) { if (s[i] === '\\') out += s[i++]; out += s[i++] ?? ''; } i++; return out; };
-  const address = () => {
-    if (s[i] === '/') { i++; patterns.push(delimited('/')); }
-    else if (s[i] === '\\') { const d = s[i + 1]; i += 2; patterns.push(delimited(d)); }
-    else if (s[i] === '$') i++;
-    else while (/[\d~+]/.test(s[i] || '')) i++;
-    if (s[i] === 'I' || s[i] === 'M') i++;
-  };
-  while (i < s.length) {
-    while (/[\s;{}!]/.test(s[i] || '')) i++;
-    if (i >= s.length) break;
-    address();
-    if (s[i] === ',') { i++; address(); }
-    while (/[\s!]/.test(s[i] || '')) i++;
-    const c = s[i++];
-    if (!c) break;
-    if (c === '{' || c === '}' || c === ';') continue;
-    if (c === 's' || c === 'y') { const d = s[i++]; const pat = delimited(d); delimited(d); if (c === 's') patterns.push(pat); }
-    else commands += c;
-    if (/[aic]/.test(c)) { while (i < s.length && s[i] !== '\n') i++; continue; }
-    while (i < s.length && !/[;\n}]/.test(s[i])) i++;
-  }
-  return { patterns, commands };
-}
-
-// A `$` anchor that CRLF breaks: unescaped, at the end of the regex or a group/alternative, and not
-// right after `\r` (`s/\r$//` is how CRs get stripped, and works).
-function endAnchor(p) {
-  for (let i = p.indexOf('$'); i >= 0; i = p.indexOf('$', i + 1)) {
-    let slashes = 0;
-    while (p[i - 1 - slashes] === '\\') slashes++;
-    if (slashes % 2) continue;
-    if (!/^(\\?\)|\\?\||$)/.test(p.slice(i + 1))) continue;
-    if (/\\r(\\\?|\*)?$/.test(p.slice(0, i))) continue;
-    return true;
-  }
-  return false;
-}
-
-// CRLF only breaks a match at the end of a line (a `$` anchor) or across lines (`N`, `\n` in a regex).
-function crlfSensitive(script) {
-  const { patterns, commands } = sedParts(script);
-  return patterns.some((p) => endAnchor(p) || /\\n/.test(p)) || commands.includes('N');
 }
 
 // The command on the heredoc's own line that opens it: `cat > x <<EOF` from `a; cat > x <<EOF`.
@@ -190,26 +121,6 @@ export default [
         "node -e 'console.log(`ok ${1+1}`)'", "node -e \"const r=s.split('\\n')\" < f.json", "node -e \"console.log('C:\\\\Users')\"",
         "node -e \"console.log(require('os').homedir())\"", "node -e \"console.log(1)\"; grep -n 'a\\|b' file", 'node script.mjs --flag', 'node -e "const a = \\`x\\`"',
       ],
-    },
-  },
-  {
-    id: 'gbw.sed-in-place',
-    tools: ['Bash'],
-    action: 'deny',
-    message: 'An in-place `sed -i` edit whose expression uses a `$` anchor or works across lines (`N`, `\\n`): on a CRLF checkout each line ends in `\\r`, so the match silently misses.' + INSTEAD,
-    check(ctx) {
-      for (const st of ctx.stages) {
-        const from = st.name === 'xargs' ? st.words.findIndex((w) => /(^|\/)sed$/.test(w.text)) : st.name === 'sed' ? 0 : -1;
-        if (from < 0) continue;
-        const words = st.words.slice(from + 1);
-        if (!words.some((w) => /^-[a-zA-Z]*i/.test(w.masked) || w.masked.startsWith('--in-place'))) continue;
-        if (sedScripts(words).some(crlfSensitive)) return { action: 'deny', message: this.message };
-      }
-      return null;
-    },
-    cases: {
-      fire: ["sed -i 's/a$/b/' file.ts", "sed -E -i 's/^(x)$/y/' file.ts", "sed -i.bak -e 's/a/b/' -e 's/ *$//' doc.md", "git grep -l X | xargs sed -i 's/X$/Y/g'", "sed --in-place 'N;s/a\\nb/c/' f", "sed -i '/start/{N;d}' f", "sed -i \"s/x$/y/\" f", "sed -i --expression='s/a$//' f", "sed -i '$!N;s/a/b/' f", "sed -i '/^export default {$/,/^};$/d' f", "sed -i 's|x$|y|; s|a|b|' f", "sed -i 's/\\(a$\\)/b/' f", "sed -i 's/a\\\\$/b/' f", "sed -i -n -ne 's/a$//p' f"],
-      pass: ["sed -i 's/\\r$//' f.txt", "sed -i 's/\\r\\?$//' f.txt", "sed -i 's/a\\$/b/' f","sed -i 's/a/b\\nc/' f", "sed -i 's/a/cost: $5/' f", "sed -i '/^foo/d' f", "sed -i 's#a\\.b#c#g' x y","sed -i 's/foo/bar/g' some-file.txt", "sed -i 's/toastTitles/toastTexts/g' file.tsx", "sed -i '$d' f", "sed -i \"s/x/${NEW}/\" f", "sed -i 's/Name/Nom/' f", "sed -n '1,5p' file.ts", "sed 's/a$/b/' in.txt > out.txt", 'grep -n "sed -i" notes.md'],
     },
   },
   {
