@@ -10,7 +10,7 @@ import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, note
 import { crashes, friction, num } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
-import { createIssue, findMatches, formatIssue, hasMatcher, limitProblems, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, statusLog, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
+import { STATUS_DAYS, createIssue, findMatches, formatIssue, hasMatcher, limitProblems, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, statusLog, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
@@ -755,7 +755,7 @@ async function main() {
         say(`moved to it: ${[ids.join(', '), i.seen.length ? `${i.seen.length} "seen" line(s)` : ''].filter(Boolean).join(', and ')}`);
         say(i.fixedAt ? `its watch starts at ${i.fixedAt.slice(0, 16)}` : `${id} has no fix date, so ${i.id} is open until: ${CLI} issue fix ${i.id}`);
         const its = statusLog().filter((e) => sighted(i, e));
-        say(its.length ? `${its.length} logged sighting(s) in the last 90 days match its "when"` : 'No logged sighting in the last 90 days matches its "when". Check it against a failed call these rules are about, unless none is logged.');
+        say(its.length ? `${its.length} logged sighting(s) in the last ${STATUS_DAYS} days match its "when"` : `No logged sighting in the last ${STATUS_DAYS} days matches its "when". Check it against a failed call these rules are about, unless none is logged.`);
         const both = its.filter((e) => sighted(parent, e)).length;
         if (both) say(`${both} of them still match ${id} too, so they count for both: narrow the "when" of ${id}`);
         const left = liveRulesOf(parent, rules).filter((r) => !ids.includes(r.id)).length;

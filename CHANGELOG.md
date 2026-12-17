@@ -37,7 +37,7 @@ Claude Code notices an update only when the version changes, so every release bu
   - **`largeOutputChars` in `config.json` sets the threshold** (20000; 0 turns the hint and the log off). Output that Claude Code already cuts to a short preview doesn't count, which is why Grep and Glob aren't covered: at their default limits they never arrive this large.
 
   The after-call hook now runs on Read too, which adds a Node start to each one.
-- **`antibody issues`, `archive` and `report` give an issue the same status** ([#127](https://github.com/MichaelLeeHobbs/antibody/issues/127)). An issue whose `when.kind` named one of antibody's bookkeeping kinds, such as `background`, was `recurring` in the first two and `watching` in the report, so `archive` never moved an issue the report showed as holding. Bookkeeping records normal work, so it now counts as a sighting nowhere, the `learned.md` check in `friction` included, and `issue add` and `issue split` refuse a `when.kind` that names it. An issue that should count calls that run too long names `slow`.
+- **`antibody issues`, `archive` and `report` give an issue the same status** ([#127](https://github.com/MichaelLeeHobbs/antibody/issues/127)). An issue whose `when.kind` named one of antibody's bookkeeping kinds, such as `background`, was `recurring` in the first two and `watching` in the report, so `archive` never moved an issue the report showed as holding. Bookkeeping is antibody's own record and not a failure, so it now counts as a sighting nowhere, the `learned.md` check in `friction` included, and `issue add` and `issue split` refuse a `when.kind` that names it. An issue that should count calls that run too long names `slow`.
 
 By hand: nothing.
 
