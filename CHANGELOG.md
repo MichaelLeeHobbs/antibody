@@ -2,7 +2,7 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
-## Unreleased
+## 0.12.0 (2026-12-17)
 
 - **The review looks once for what teaches a refused form, then leaves the row alone** ([#112](https://github.com/MichaelLeeHobbs/antibody/issues/112)). Many refusals are the model's own habit: no file teaches the form, each agent is refused about once, and the same rows came back in every review with the same empty search. Now:
   - **A "Refused often" row says how many agents and projects the refusals came from,** and how many there were per 100 agents that ran. A refusal that today's rules wouldn't make is no longer counted, so a rule the review has narrowed leaves the list at once.
