@@ -26,7 +26,7 @@ So:
 A hang isn't a failure: the call never errors. Either the person presses stop or the session kills its own background task, and the kill succeeds. antibody covers this in three ways:
 
 - interrupts (`is_interrupt` on PostToolUseFailure) and TaskStop/KillShell are logged as `interrupt` and `stall` events, with the command and how long it ran;
-- every shell call is timed (PreToolUse writes a marker, PostToolUse reads it), so slow calls show up even when they finish;
+- every shell call is timed (PreToolUse writes a marker, PostToolUse reads it), so slow calls show up even when they finish. A call that goes to the background returns early, and no hook runs when its task ends, so the Stop hook reads the end from the session's transcript (`completions()` in `lib/transcripts.mjs`), and only when the session has a task on record that isn't still running. A call Claude Code moved there is one `slow` event: logged at the move, so a task that never ends is in the log too, then again under the same id with the whole run time, and `readEvents()` keeps the newest line of an id. A task started there on purpose is logged as `background`, which is bookkeeping: it is meant to run long (#61), so calling it slow would bury the calls that weren't (#116);
 - `core.stdin-hang` refuses the most common cause before it runs: a stdin reader (`grep`, `sort`, `jq`, `tr`, ...) with no file operand and nothing piped in.
 
 ## Rules on any tool

@@ -36,7 +36,7 @@ export function cli(env, ...args) {
 
 // The event log. antibody's own bookkeeping (session and subagent starts, what it said, list updates
 // after a reminder) is left out unless a test asks for all of it.
-const BOOKKEEPING = ['session', 'agent', 'said', 'plan-update'];
+const BOOKKEEPING = ['session', 'agent', 'said', 'plan-update', 'background'];
 export function events(env, { all = false } = {}) {
   const f = join(env.ANTIBODY_HOME, 'events.jsonl');
   const list = existsSync(f) ? readFileSync(f, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
