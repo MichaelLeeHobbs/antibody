@@ -13,8 +13,9 @@ const SERVER = "/*“dev”*/const ports=[];for(const host of['127.0.0.1','::1']
 const PARENT = "const c=require('child_process').spawn(process.execPath,['-e',process.env.SERVER],{detached:true,stdio:'ignore',windowsHide:true});c.unref();process.stdout.write(String(c.pid))";
 
 test('a left-over server is named with its IPv4 and IPv6 ports (#119), and curly quotes in its command line intact (#117)', { skip: process.platform !== 'win32' }, async () => {
-  // PowerShell's first start and first process query on a CI runner can outlast the pack's time limit (#136), so both happen here, with none.
-  spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId | ConvertTo-Json'], { stdio: 'ignore', windowsHide: true });
+  // PowerShell's first start and first process query on a CI runner can outlast the pack's time limit (#136), so both happen here, with a far longer one.
+  const warmUp = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | Select-Object ProcessId | ConvertTo-Json'], { stdio: 'ignore', windowsHide: true, timeout: 60000 });
+  assert.ifError(warmUp.error);
   const h = tempHome();
   const portFile = join(h.dir, 'port');
   const pid = Number(spawnSync(process.execPath, ['-e', PARENT], { env: { ...process.env, SERVER, PORT_FILE: portFile }, encoding: 'utf8' }).stdout);
