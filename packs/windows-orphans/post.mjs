@@ -16,7 +16,7 @@ export function parseProcesses(text) {
 }
 
 // Listening ports by process id. Windows translates netstat's state column (a German one says
-// ABHÖREN), so a listening row is known by its foreign address, which has no host and port 0 (#119).
+// ABHÖREN), so a listening row is known by its foreign address: 0.0.0.0:0 or [::]:0 (#119).
 export function listeningPorts(netstat) {
   const ports = new Map();
   for (const l of netstat.split('\n')) {
