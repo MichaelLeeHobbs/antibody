@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, pluginDisabled, readUserConfig, updateUserConfig, writeWhole } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
-import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, redact, scrub, signature } from '../lib/events.mjs';
-import { crashes, friction } from '../lib/friction.mjs';
+import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, printedBy, readEvents, redact, scrub, signature } from '../lib/events.mjs';
+import { crashes, friction, num } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, findMatches, hasMatcher, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
@@ -1285,6 +1285,25 @@ function report(n, { rules, errors }) {
   for (const e of stalls.slice(-20)) {
     const nt = notesOn(e.id).find(isFix);
     p(`- ${e.ts.slice(0, 16)} ${e.kind}${e.ranMs ? ` after ${Math.round(e.ranMs / 1000)}s` : ''}: ${JSON.stringify(e.command ?? e.task ?? '').slice(0, 160)}${nt ? `\n  note: ${nt.text}` : ''}`);
+  }
+
+  // Most large results are fine, so they are bookkeeping and no trouble; this says which calls cost the most.
+  const large = readEvents({ since, kinds: ['large-output'] });
+  if (large.length) {
+    const total = (xs) => xs.reduce((a, e) => a + e.chars, 0);
+    const shape = (e) => {
+      if (e.tool === 'Read') return e.input?.offset !== undefined || e.input?.limit !== undefined ? 'Read, a range' : 'Read, the whole file';
+      return `${e.tool} ${printedBy(e.tool, e.command) || '(which command printed it is not known)'}`;
+    };
+    p();
+    p('## Large outputs');
+    p(`${large.length} Read and shell results at or over the threshold (largeOutputChars, now ${num(config().largeOutputChars)}) put ${num(total(large))} characters in the context of ${new Set(large.map((e) => e.session_id)).size} sessions. ${large.filter((e) => e.hint === 'given').length} came with the hint; ${large.filter((e) => e.hint === 'had').length} came later in an agent that had it.`);
+    const by = [...large.reduce((m, e) => m.set(shape(e), [...(m.get(shape(e)) || []), e]), new Map())].sort((a, b) => total(b[1]) - total(a[1]));
+    for (const [name, xs] of by.slice(0, 10)) {
+      const top = xs.reduce((a, e) => (e.chars > a.chars ? e : a));
+      p(`- ${name}: ${xs.length}x, ${num(total(xs))} characters`);
+      p(`  largest (${num(top.chars)}): ${JSON.stringify(top.command ?? top.input?.file_path ?? '').slice(0, 200)}`);
+    }
   }
 
   p();
