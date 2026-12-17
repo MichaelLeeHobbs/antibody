@@ -3,7 +3,7 @@
 // It must never break a session: every error is swallowed and the hook exits 0, which lets the
 // call through. A crash of antibody's own is recorded first, as an `error` event (crashed()).
 import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // Imported before the try that records a crash: recording needs it (and lib/events.mjs), so a
 // release that can't import either can't record anything. The CLI imports both and fails loudly.
@@ -209,6 +209,8 @@ const hintFolder = (session, agent) => `${safe(session)}${agent ? `-${safe(agent
 // hash) and joins a rule hit, a failure and what antibody said about the same call.
 const log = (input, event) => append({ kind: event.kind, session_id: input.session_id, agent_id: input.agent_id, agent_type: input.agent_type || undefined, call: input.tool_use_id || undefined, ...event });
 
+const logSlow = (input, run) => log(input, { kind: 'slow', ...run, signature: signature(run.tool, run.command, 'slow') });
+
 // Everything antibody says to the model is logged as a `said` event: which message, how long, and to
 // which agent. `antibody friction` adds these up, so what a session pays for antibody is measured
 // from the log and not guessed from the wording of transcripts.
@@ -233,9 +235,10 @@ function startedAt(input) {
 // Old markers are swept now and then, each folder after the age its markers stop mattering at. A
 // marker's time is when it was last written (a hint folder's, that of its newest marker). Plans and
 // Stop checks outlive a pause, since a session can be resumed; a background task's marker gives a
-// stall its command and run time; errors holds the day markers of recorded crashes. Snapshots are
-// the review's, and files at the top of state (the tools index, the review and update checks) are
-// each one file, so neither is swept. A folder added here later must be listed to be swept.
+// stall its command and run time, and one still here belongs to a task nothing saw end; errors holds
+// the day markers of recorded crashes. Snapshots are the review's, and files at the top of state (the
+// tools index, the review and update checks) are each one file, so neither is swept. A folder added
+// here later must be listed to be swept.
 const SWEEP_DAYS = { calls: 2, hints: 2, sessions: 2, errors: 2, bg: 7, plans: 14, stop: 14 };
 function sweep() {
   if (Math.random() > 0.05) return;
@@ -504,16 +507,17 @@ async function post(input) {
     if (stale) context.push(tell(input, 'stale-plan', stale));
     const started = startedAt(input);
     const ranMs = started ? Date.now() - started : null;
-    if (ranMs && ranMs > config().slowMs && !ti.run_in_background) log(input, { kind: 'slow', cwd: input.cwd, tool, command: ti.command, ranMs, signature: signature(tool, ti.command, 'slow') });
+    const slow = ranMs && ranMs > config().slowMs && !ti.run_in_background ? logSlow(input, { cwd: input.cwd, tool, command: ti.command, ranMs }) : null;
     // A task in the background: one Claude asked for, or a call Claude Code moved there (it ran past
     // its timeout, or the person sent it there), whose result carries the task's id with no
     // run_in_background. Until 2026-12, only the first kind was recorded, so a stop of the second
     // logged no command, though it held most of the real hangs. Only the structured field is read
-    // for a moved call: any command's output can say "ID: x".
+    // for a moved call: any command's output can say "ID: x". The record names the call's fields as
+    // the hook input does, for settle()'s log(); `slow` is the event already logged for it, or null.
     const r = input.tool_response;
     const bgId = r && typeof r === 'object' && typeof r.backgroundTaskId === 'string' ? r.backgroundTaskId : null;
     const id = bgId || (ti.run_in_background ? (typeof r === 'string' ? r : JSON.stringify(r ?? '')).match(BG_ID)?.[1] : null);
-    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', tool, command: redact(ti.command), session_id: input.session_id, cwd: input.cwd }));
+    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', tool, command: redact(ti.command), session_id: input.session_id, agent_id: input.agent_id, agent_type: input.agent_type, tool_use_id: input.tool_use_id, cwd: input.cwd, slow: slow?.id ?? null }));
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
@@ -546,6 +550,7 @@ async function post(input) {
     // 81 up to 2026-12-06, long or short, so it is logged as that and asks nothing. A record from
     // before `how` existed was always one of these. A task moved there, or one with no record, asks.
     const asked = bg && (bg.how || 'asked') === 'asked';
+    if (bg?.slow) logSlow(bg, { id: bg.slow, cwd: bg.cwd, tool: bg.tool, command: bg.command, ranMs: Date.now() - bg.ts });
     const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, how: bg?.how, signature: signature('Bash', bg?.command, 'stall'), auto: asked ? 'intended' : undefined });
     if (!asked) context.push(tell(
       input,
@@ -568,6 +573,31 @@ async function post(input) {
     }
   }
   if (context.length) out({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: context.join('\n') } });
+}
+
+// The run time of every call of this session that went to the background and has ended. No hook runs
+// when a task ends, but its notice is in the session's transcript by the Stop of the turn it wakes. A
+// moved call may have a slow event already, with the time up to the move; the whole run is logged under
+// that event's id, so readEvents() gives one event. A subagent's tasks are in the main session's
+// transcript too, which is the transcript_path SubagentStop gets.
+async function settle(input) {
+  if (!isRealTraffic(input)) return;
+  const dir = join(paths().state, 'bg');
+  const running = new Set((Array.isArray(input.background_tasks) ? input.background_tasks : []).map((t) => `${safe(t?.id)}.json`));
+  const open = new Map(ls(dir, '.json').map((f) => [basename(f), readJson(f)]).filter(([name, r]) => r?.session_id === input.session_id && !running.has(name)));
+  if (!open.size) return;
+  const { completions } = await import('../lib/transcripts.mjs');
+  for (const [id, at] of completions(input.transcript_path)) {
+    const name = `${safe(id)}.json`;
+    const r = open.get(name);
+    if (!r) continue;
+    // Stops can run side by side (a subagent's and its parent's): the one whose delete works logs.
+    try { rmSync(join(dir, name)); } catch { continue; }
+    const run = { ts: new Date(at).toISOString(), cwd: r.cwd, tool: r.tool, command: r.command, ranMs: Math.max(0, at - r.ts) };
+    if (r.how !== 'moved') log(r, { kind: 'background', ...run });
+    // With no `slow` field (a record an older version wrote) nothing says whether the call was logged.
+    else if (r.slow || (r.slow === null && run.ranMs > config().slowMs)) logSlow(r, { ...(r.slow && { id: r.slow }), ...run });
+  }
 }
 
 // Each check covers only events since the last one, and a continuation that a Stop hook forced
@@ -697,7 +727,11 @@ try {
   else if (event === 'PreToolUse') await pre(input);
   else if (event === 'PostToolUseFailure') failure(input);
   else if (event === 'PostToolUse') await post(input);
-  else if (event === 'Stop' || event === 'SubagentStop') stop(input);
+  else if (event === 'Stop' || event === 'SubagentStop') {
+    // A failure here costs a run time, never the check.
+    await settle(input).catch(crashed);
+    stop(input);
+  }
 } catch (e) {
   await crashed(e);
 }
