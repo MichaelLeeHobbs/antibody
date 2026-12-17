@@ -288,6 +288,8 @@ There's one file per root cause, `issues/AB-0001.md`: JSON front matter, then a 
 
 "Seen again" means a sighting: a `failure`, `timeout`, `stall` or `interrupt` that matches `when`, a matching event of a kind `when.kind` names (an issue about a slow command lists `slow`), or one added by hand with `issue seen`. A `block`, `ask`, `warn`, `hint`, `shadow` hit or `rewrite` is the issue's rule working, so on its own it is not a sighting and doesn't make an issue recurring. Neither is any other kind `when.kind` doesn't name: an issue about a slow command counts `slow` calls only when its `when.kind` lists `slow`. `antibody issues` and `antibody report` count the same way.
 
+One issue holds one lesson, since its status, its watch after a fix and the fix handed back all belong to the whole issue. The report marks an issue `OVERLOADED` when more than 4 live rules name it, and `NO MATCHER` when live rules name it but it has no `when`; the review settles both. `antibody issue split <id> <file.md> --rules <rule id,...>` takes one lesson out: the file becomes a new issue with its own `when` and `fix` (and `splitFrom`), the rules you name move to it, and the failures already in the log count for it at once, because sightings are counted through `when`. An issue whose many rules are one lesson all the same gets `"oneLesson": <number of rules>` and is marked again only when it has more.
+
 antibody only fixes Claude's own failures. When something is really a bug in your code, dependencies or CI, the review says so ("This is not an AI failure…"), keeps any part that was Claude's mistake, and archives the rest with `antibody issue archive <id> --project <why>`. That clears the issue's matcher (archived issues still match events otherwise) and retires the rules that name it.
 
 </details>
@@ -300,7 +302,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 `antibody help` lists everything. Where the plugin's `bin/` is on PATH, `bin/antibody` serves sh and Git Bash and `bin/antibody.cmd` serves PowerShell and cmd. Claude Code always adds it for the Bash tool; whether it does for PowerShell depends on the version. Anywhere `antibody` isn't found, run `node <plugin>/bin/antibody.mjs`.
 
 - `note [<event id> | --rule <rule id>] [--type fix|test|intended]`: a session's answer to an event. The prefixes `test:` and `intended:` set the type too, and the review learns only from `fix` notes. With no event id the note goes to the newest failure, timeout, stall, interrupt, block or slow call of the last day; with `--rule` it goes to that rule's newest event of the last 7 days (a hint, warn, ask, block, rewrite or shadow hit), in the working directory when there is one there, which is how a session disputes a hint or a warning: those name their rule, not an event;
-- `issues`, `issue show|add|fix|seen|archive`, `search`;
+- `issues`, `issue show|add|split|fix|seen|archive`, `search`;
 - `rules`, `rule add [--into <name>]`, `rule promote|demote|retire`, `test` (also lists lint findings and overlapping rules);
 - `guard port`: move a local guard's checks into data rules (see "Your own rules");
 - `apply [<date> <n>]`: apply one of the review's proposals (see "The review");

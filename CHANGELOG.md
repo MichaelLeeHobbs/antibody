@@ -16,6 +16,14 @@ Claude Code notices an update only when the version changes, so every release bu
 - **The most specific rule answers, not the one whose file sorts first** ([#110](https://github.com/MichaelLeeHobbs/antibody/issues/110), [#115](https://github.com/MichaelLeeHobbs/antibody/issues/115)). When several rules deny the same call, the message comes from the one whose `match` needs the most literal text, then sets the most conditions, then leaves the fewest alternatives. A data rule's deny comes before a shipped rule's or a guard's, a shipped ask always comes before a local one, and only a full tie falls back on load order. The order of your deny, ask and warn rules never changes which calls are refused, every match is still logged and every warn still shown. Rewrites run in the same order, shipped ones first: if two of your own rewrites change the same command, the result can differ from before.
 - **`rule add` no longer makes a new file for every run** ([#115](https://github.com/MichaelLeeHobbs/antibody/issues/115)). A rule is added to the file in `rules/` that the first part of its id names (`git.force-push` to `git.json`, an id with no dot to `local.json`), or to the one `--into <name>` gives. It used to copy the file you passed under its own name, and refused a name that was taken. Files already in `rules/` stay as they are and can be regrouped by hand.
 
+- **An issue that holds many lessons is flagged, and `issue split` takes one out** ([#111](https://github.com/MichaelLeeHobbs/antibody/issues/111)). Everything the review judges is per issue, so one issue with 30 unrelated rules couldn't show which of them worked. Now:
+  - **The report marks an issue `OVERLOADED`** when more than 4 live rules name it, and `NO MATCHER` when live rules name it but it has no `when`, so its failures were never counted and its fix never handed back. The second was a footnote, and an issue `antibody archive` had moved away as quiet wasn't mentioned at all. `rule add` and `guard port` print `OVERLOADED` as it happens.
+  - **`antibody issue split <id> <file.md> --rules <rule id,...>`** adds the file as a new issue with its own `when` and `fix`, and moves those rules to it, with the fix date and any hand-added sighting the file repeats. Failures already in the log count for the new issue at once.
+  - **`issue show` lists every rule that names the issue,** with its state and message.
+  - **The review splits such issues and writes the missing matchers** before it judges what recurs. An issue whose many rules are one lesson gets `oneLesson` and isn't marked again until it has more.
+
+  The first review after the update may split a large issue into several, so expect more issues in the counts with no new failures behind them.
+
 By hand: nothing.
 
 ## 0.11.1 (2026-12-07)

@@ -10,7 +10,7 @@ import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, note
 import { crashes, friction } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
-import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
+import { createIssue, findMatches, hasMatcher, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, without, writeIssue } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
@@ -98,8 +98,13 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         that rule's newest event of the last 7 days, to say a hint
                                         or warning was wrong
   issues [--all]                        every issue with its computed status
-  issue show <id>                       one issue in full
+  issue show <id>                       one issue in full, and every rule that names it
   issue add <file.md>                   add an issue (JSON front matter + Markdown body)
+  issue split <id> <file.md> --rules <rule id,...>
+                                        take one lesson out of an issue that holds several: adds the
+                                        file as a new issue, which needs its own "when" and "fix",
+                                        moves those rules to it with the fix date and any "seen" line
+                                        the file repeats, and counts the logged failures it matches
   issue fix <id> [<text...>]            record the fix (starts the "watching" clock); with no text,
                                         keep the fix it holds and restart the clock
   issue seen <id> <text...>             add a sighting by hand
@@ -148,17 +153,24 @@ function listRuleFiles() {
   return existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.json')).map((f) => join(dir, f)) : [];
 }
 
-function saveRuleState(id, state) {
+// Changes one local data rule in the file that holds it, and returns that file's name, or null when no
+// file in `rules/` holds the id.
+function editRule(id, fields) {
   for (const f of listRuleFiles()) {
     const v = JSON.parse(readText(f));
     const list = [].concat(v);
     const r = list.find((x) => x.id === id);
     if (!r) continue;
-    r.state = state;
-    r.stateChanged = new Date().toISOString().slice(0, 10);
+    Object.assign(r, fields);
     writeWhole(f, JSON.stringify(Array.isArray(v) ? list : r, null, 2) + '\n');
     return `rules/${basename(f)}`;
   }
+  return null;
+}
+
+function saveRuleState(id, state) {
+  const file = editRule(id, { state, stateChanged: new Date().toISOString().slice(0, 10) });
+  if (file) return file;
   // Shipped rules and local guards keep their files; their state lives in config.json.
   try {
     updateUserConfig((c) => { c.ruleState = { ...(isObject(c.ruleState) ? c.ruleState : {}), [id]: state }; });
@@ -224,6 +236,27 @@ function fileRules(list, into) {
 function sayOverlaps(ids, rules) {
   for (const o of overlaps(rules, { only: ids })) say(`note: OVERLAP  ${describeOverlap(o)} e.g. ${caseText(o.example)}`);
 }
+
+// The same for an issue that rules on their way in leave with more rules than one lesson needs.
+function sayOverloaded(list, rules) {
+  for (const id of new Set(list.map((r) => r.issue).filter(Boolean))) {
+    const issue = readIssue(id) || { id };
+    if (overloaded(issue, rules)) say(`note: OVERLOADED  ${id} has ${liveRulesOf(issue, rules).length} live rules with these. An issue holds one lesson: give each other lesson an issue of its own, with its own "when" (${CLI} issue add, or issue split for rules already added).`);
+  }
+}
+
+// An issue from a file someone wrote, for `issue add` and `issue split`.
+function issueFrom(file) {
+  const text = readText(file);
+  const parsed = text.startsWith('---\n') ? parseIssue(text, file) : { title: text.split('\n')[0].replace(/^#+\s*/, ''), body: text };
+  if (!parsed.title) fail('The issue needs a title.');
+  // One `archive` moved is the same issue gone quiet; one archived by hand asks for a new issue.
+  const dup = listIssues({ archived: true }).find((x) => !x.archivedAt && x.title.toLowerCase() === parsed.title.toLowerCase());
+  if (dup) fail(`${dup.id} already has this title; add a sighting: ${CLI} issue seen ${dup.id} <text>`);
+  const { id: _drop, ...fields } = parsed;
+  return fields;
+}
+
 const caseText = (c) => JSON.stringify(redact(typeof c === 'string' ? c : c?.command ?? JSON.stringify(c?.input ?? c))).slice(0, 160);
 
 // `antibody test`'s failing count, so a change that makes it worse can be undone.
@@ -666,7 +699,7 @@ async function main() {
       const all = flag('--all');
       const events = readEvents({ since: days(90) });
       const list = listIssues({ archived: all });
-      for (const i of list) say(`${status(i, events).padEnd(9)} ${String(sightings(i, events)).padStart(3)}x  ${i.id}  ${i.title}${Object.keys(i.when || {}).length ? '' : '  (no matcher)'}`);
+      for (const i of list) say(`${status(i, events).padEnd(9)} ${String(sightings(i, events)).padStart(3)}x  ${i.id}  ${i.title}${hasMatcher(i) ? '' : '  (no matcher)'}`);
       say(`${list.length} issues`);
       return;
     }
@@ -676,20 +709,49 @@ async function main() {
       if (sub === 'show') {
         const i = readIssue(args[0]) || fail(`No issue ${args[0]}`);
         say(readText(join(i.archived ? paths().archive : paths().issues, `${i.id}.md`)));
+        const { rules } = await loadRules();
+        const on = rulesOf(i, rules);
+        say(on.length ? `Rules that name it (${liveRulesOf(i, rules).length} live, ${on.length} in all):` : 'No rule names it.');
+        for (const r of on) say(`- ${r.id} [${r.state} ${r.action}] (${r.pack ? `pack ${r.pack}` : `${r.source === 'guard' ? 'guards' : 'rules'}/${r.file}`})${r.message ? `: ${String(r.message).replace(/\s+/g, ' ').slice(0, 160)}` : ''}`);
         return;
       }
       if (sub === 'add') {
-        const file = args[0] || fail('Usage: issue add <file.md>');
-        const text = readText(file);
-        const { parseIssue } = await import('../lib/issues.mjs');
-        const parsed = text.startsWith('---\n') ? parseIssue(text, file) : { title: text.split('\n')[0].replace(/^#+\s*/, ''), body: text };
-        if (!parsed.title) fail('The issue needs a title.');
-        // One `archive` moved is the same issue gone quiet; one archived by hand asks for a new issue.
-        const dup = listIssues({ archived: true }).find((x) => !x.archivedAt && x.title.toLowerCase() === parsed.title.toLowerCase());
-        if (dup) fail(`${dup.id} already has this title; add a sighting: ${CLI} issue seen ${dup.id} <text>`);
-        const { id: _drop, ...fields } = parsed;
-        const i = createIssue(fields);
+        const i = createIssue(issueFrom(args[0] || fail('Usage: issue add <file.md>')));
         say(`added ${i.id}: ${i.title}`);
+        return;
+      }
+      if (sub === 'split') {
+        const usage = 'Usage: issue split <id> <file.md> --rules <rule id,...>';
+        const ids = [...new Set((opt('--rules') || fail(usage)).split(',').map((s) => s.trim()).filter(Boolean))];
+        const [id, file] = args;
+        if (!id || !file || !ids.length) fail(usage);
+        const from = readIssue(id) || fail(`No issue ${id}`);
+        const fields = issueFrom(file);
+        if (!hasMatcher(fields)) fail('The new issue needs a "when" matcher of its own: without one its failures aren\'t counted and its fix is never handed back.');
+        if (!(typeof fields.fix === 'string' && fields.fix.trim())) fail('The new issue needs a "fix" of its own: the one line a failure of this lesson hands back.');
+        const { rules, errors } = await loadRules();
+        // A rule file that can't be read would stop the split half way.
+        const unread = errors.filter((e) => e.startsWith('rules/'));
+        if (unread.length) fail(`Nothing was split: ${unread.join('; ')}`);
+        const on = rulesOf(from, rules);
+        const moved = ids.map((x) => on.find((r) => r.id === x) || fail(`${x} is not a rule of ${id}. Its rules: ${on.map((r) => r.id).join(', ') || 'none'}`));
+        const coded = moved.filter((r) => r.source === 'guard' && r.issue);
+        if (coded.length) fail(`${coded.map((r) => r.id).join(', ')}: a guard names its issue in its own code, so port it to data rules first (${CLI} guard port).`);
+        const stray = without(fields.seen, from.seen);
+        if (stray.length) fail(`"seen" lines move from ${id} only as it has them, word for word. It has no: ${stray.join(' | ')}`);
+        const { child, parent } = splitIssue(from, fields, moved);
+        const i = createIssue(child);
+        for (const r of moved) if (r.issue) editRule(r.id, { issue: i.id });
+        writeIssue(parent);
+        say(`added ${i.id}: ${i.title} (split from ${id})`);
+        say(`moved to it: ${[ids.join(', '), i.seen.length ? `${i.seen.length} "seen" line(s)` : ''].filter(Boolean).join(', and ')}`);
+        say(i.fixedAt ? `its watch starts at ${i.fixedAt.slice(0, 16)}` : `${id} has no fix date, so ${i.id} is open until: ${CLI} issue fix ${i.id}`);
+        const its = readEvents({ since: days(90) }).filter((e) => sighted(i, e));
+        say(its.length ? `${its.length} logged sighting(s) in the last 90 days match its "when"` : 'No logged sighting in the last 90 days matches its "when". Check it against a failed call these rules are about, unless none is logged.');
+        const both = its.filter((e) => sighted(parent, e)).length;
+        if (both) say(`${both} of them still match ${id} too, so they count for both: narrow the "when" of ${id}`);
+        const left = liveRulesOf(parent, rules).filter((r) => !ids.includes(r.id)).length;
+        say(left || hasMatcher(parent) ? `${id} keeps ${left} live rule(s)` : `${id} has no live rule and no "when" left. If every lesson in it has moved: ${CLI} issue archive ${id} "split into issues of one lesson each"`);
         return;
       }
       if (sub === 'fix' || sub === 'seen') {
@@ -711,7 +773,7 @@ async function main() {
         const i = readIssue(args.shift()) || fail('No such issue');
         const why = args.join(' ').trim() || fail('Give the reason.');
         // Archived issues still match events, so the matcher has to go or the fix keeps coming back.
-        if (Object.keys(i.when || {}).length) i.whenWas = i.when;
+        if (hasMatcher(i)) i.whenWas = i.when;
         i.when = {};
         Object.assign(i, { archivedAt: new Date().toISOString(), archivedWhy: why }, project ? { cause: 'project' } : {});
         const wasActive = !i.archived;
@@ -726,7 +788,7 @@ async function main() {
         if (named.length) say(project ? `retired its rules: ${named.join(', ')}` : `rules still naming it: ${named.join(', ')} (retire them if they no longer apply)`);
         return;
       }
-      fail('Usage: issue show|add|fix|seen|archive ...');
+      fail('Usage: issue show|add|split|fix|seen|archive ...');
       return;
     }
 
@@ -764,7 +826,9 @@ async function main() {
           if (f.length) fail(`${r.id}: its own cases fail:\n${JSON.stringify(f, null, 2)}`);
         }
         for (const { name, added } of fileRules(list, into)) say(`added ${added.map((r) => `${r.id} (${r.state})`).join(', ')} to rules/${name}`);
-        sayOverlaps(list.map((r) => r.id), (await loadRules()).rules);
+        const after = (await loadRules()).rules;
+        sayOverlaps(list.map((r) => r.id), after);
+        sayOverloaded(list, after);
         return;
       }
       const state = { promote: 'enforce', demote: 'shadow', retire: 'retired' }[sub];
@@ -810,6 +874,7 @@ async function main() {
       say(`\nReplay: ${res.replayed} other commands logged in the last ${n} days, ${res.unintended.length} verdicts differ from the guard`);
       for (const u of res.unintended) say(`  FAIL  guard ${u.guard} -> rules ${u.rules}  ${String(u.ts || '').slice(0, 16)} ${JSON.stringify(u.command).slice(0, 160)}`);
       if (!res.ok) fail('\nNot ported. Fix the rules above (or add a case that asks for the change), then run this again.');
+      sayOverloaded(list, [...rules.filter((x) => x !== g), ...list]);
       if (!apply) {
         say(`\nDry run: nothing changed. To switch over (the rules start ${g.state}, as the guard is; the guard is retired, its file kept): ${CLI} guard port ${g.id} ${file} --apply`);
         return;
@@ -1224,7 +1289,14 @@ function report(n, { rules, errors }) {
   p(`${issues.length} issues: ${count(st, ([, s]) => s).map(([k, c]) => `${k} ${c}`).join(', ') || 'none'}.`);
   for (const [i, s, c] of st.filter(([, s]) => s === 'recurring')) p(`- RECURRING ${i.id} ${i.title} (${c}x this period${i.archived ? ', archived' : ''}): the fix did not hold; strengthen it`);
   for (const [i, , c] of st.filter(([, s]) => s === 'open')) p(`- open ${i.id} ${i.title}${c ? ` (${c}x this period)` : ''}`);
-  const blind = issues.filter((i) => !Object.keys(i.when || {}).length);
+  // An issue with no matcher is never seen to fail, so `archive` takes it for a quiet one: these two
+  // look at the issues it moved as well. One archived by hand was closed on purpose.
+  const judgedIssues = everyIssue.filter((i) => !i.archivedAt && liveRulesOf(i, rules).length);
+  const heavy = judgedIssues.filter((i) => overloaded(i, rules));
+  for (const i of heavy) p(`- OVERLOADED ${i.id} ${i.title}: ${liveRulesOf(i, rules).length} live rules${hasMatcher(i) ? '' : ' and no "when" matcher'}, so its numbers mix several lessons; split it (step 4)${i.archived ? ' (archived)' : ''}`);
+  const unmatched = judgedIssues.filter((i) => !hasMatcher(i) && !heavy.includes(i));
+  for (const i of unmatched) p(`- NO MATCHER ${i.id} ${i.title}: live rules (${liveRulesOf(i, rules).map((r) => r.id).join(', ')}) but no "when", so its failures aren't counted and its fix is never handed back; give it one (step 4)${i.archived ? ' (archived)' : ''}`);
+  const blind = issues.filter((i) => !hasMatcher(i) && !heavy.includes(i) && !unmatched.includes(i));
   if (blind.length) p(`- ${blind.length} issues have no "when" matcher, so their fix cannot be handed back at the moment of failure: ${blind.slice(0, 15).map((i) => i.id).join(', ')}${blind.length > 15 ? ', ...' : ''}`);
 
   p();
