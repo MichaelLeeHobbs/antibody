@@ -311,7 +311,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 
 - `note [<event id> | --rule <rule id>] [--type fix|test|intended]`: a session's answer to an event. The prefixes `test:` and `intended:` set the type too, and the review learns only from `fix` notes. With no event id the note goes to the newest failure, timeout, stall, interrupt, block or slow call of the last day; with `--rule` it goes to that rule's newest event of the last 7 days (a hint, warn, ask, block, rewrite or shadow hit), in the working directory when there is one there, which is how a session disputes a hint or a warning: those name their rule, not an event;
 - `issues`, `issue show|add|split|fix|seen|archive`, `search`;
-- `rules`, `rule add [--into <name>]`, `rule promote|demote|retire`, `test` (also lists lint findings and overlapping rules);
+- `rules`, `rule add [--into <name>]`, `rule promote|demote|retire`, `rule no-source` (the review's record that nothing teaches the form a rule refuses), `test` (also lists lint findings and overlapping rules);
 - `guard port`: move a local guard's checks into data rules (see "Your own rules");
 - `apply [<date> <n>]`: apply one of the review's proposals (see "The review");
 - `snapshot` and `replay --before`: re-run logged calls through old and new rules and list changed verdicts;

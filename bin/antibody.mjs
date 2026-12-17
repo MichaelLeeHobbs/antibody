@@ -6,8 +6,8 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, pluginDisabled, readUserConfig, updateUserConfig, writeWhole } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
-import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, printedBy, readEvents, redact, scrub, signature } from '../lib/events.mjs';
-import { crashes, friction, num } from '../lib/friction.mjs';
+import { BOOKKEEPING, NOTE_TYPES, append, commandHead, dismissedBy, isEventId, noteType, notesByTarget, parseNote, printedBy, readEvents, redact, scrub, signature } from '../lib/events.mjs';
+import { count as counted, crashes, friction, num } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { STATUS_DAYS, createIssue, findMatches, formatIssue, hasMatcher, limitProblems, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, statusLog, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
@@ -15,6 +15,7 @@ import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
 import { portGuard } from '../lib/port.mjs';
+import { REFUSED_OFTEN, refusalRate, refusedOften } from '../lib/refused.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
@@ -117,6 +118,9 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         the file in rules/ that its id's first part names (git.push to
                                         git.json), or to the one --into names
   rule promote|demote|retire <id>       change a rule's state
+  rule no-source <id>                   record that a search found nothing teaching the form this rule
+                                        refuses: its row under "Refused often" in the report stays one
+                                        line until it refuses clearly more often than in the last 7 days
   guard port <guard id> <rules.json> [--apply] [--days N]
                                         check that data rules do what a local guard does: their own
                                         cases, each other's, and every command logged in the last N
@@ -180,9 +184,7 @@ function saveRuleState(id, state) {
   return 'config.json ruleState';
 }
 
-// Up to 2026-12-06 the unbounded-wait deny refused 42 times in 13 days and the `cat > /dev/null`
-// prefix 58 times in 40: both came from a form something kept teaching.
-const REFUSED_OFTEN = { refusals: 10, sessions: 2 };
+const refusedPer100 = (r) => `${num((100 * r.refusals) / r.agents)} per 100 agents that ran`;
 
 // replay: the logged calls the rules can judge again. A shell call needs its command. Any other
 // tool's call needs what the log kept of it: its input (a failure), its file, or being a rule hit,
@@ -840,10 +842,22 @@ async function main() {
         return;
       }
       const state = { promote: 'enforce', demote: 'shadow', retire: 'retired' }[sub];
-      if (!state) fail('Usage: rule add <file> [--into <name>] | rule promote|demote|retire <id>');
+      if (!state && sub !== 'no-source') fail('Usage: rule add <file> [--into <name>] | rule promote|demote|retire|no-source <id>');
       const id = args[0] || fail('Name the rule.');
       const { rules } = await loadRules();
       const r = rules.find((x) => x.id === id) || fail(`No rule ${id}`);
+      if (!state) {
+        const log = readEvents({ since: days(7) });
+        const rate = refusalRate(log, id, { rules, dismissed: dismissedBy(notesByTarget(log)) });
+        if (rate.refusals < REFUSED_OFTEN.refusals) fail(`${id}: ${counted(rate.refusals, 'refusal')} in the last 7 days that still stand, counted from the first session start in the log. It takes ${REFUSED_OFTEN.refusals} to give a rate later ones can be compared with.`);
+        try {
+          updateUserConfig((c) => { c.noSource = { ...(isObject(c.noSource) ? c.noSource : {}), [id]: { on: new Date().toISOString().slice(0, 10), ...rate } }; });
+        } catch (e) {
+          fail(e.message);
+        }
+        say(`${id}: recorded that nothing teaches the form it refuses. Its row under "Refused often" stays one line until it refuses clearly more often than now (${refusedPer100(rate)}).`);
+        return;
+      }
       // A local person rule starts in shadow like any other, so it may still be promoted into effect.
       if (r.person && (r.source === 'pack' || state !== 'enforce')) fail(`${id} is a rule only the person answers ("person": true), so it stays as it is: a session that could switch it off could act for them.`);
       if (state === 'enforce') {
@@ -1232,9 +1246,7 @@ function report(n, { rules, errors }) {
   const byTarget = notesByTarget(all90);
   const notesOn = (id) => byTarget.get(id) || [];
   const isFix = (n) => noteType(n) === 'fix';
-  // The hook's own class (`auto`, a runner that reported findings or a probe of a missing path)
-  // dismisses an event the same way, until a fix note says otherwise.
-  const dismissed = (e) => (notesOn(e.id).length > 0 || Boolean(e.auto)) && !notesOn(e.id).some(isFix);
+  const dismissed = dismissedBy(byTarget);
   const allNotes = events.filter((e) => e.kind === 'note');
   const notes = allNotes.filter(isFix);
   const recov = all90.filter((e) => e.kind === 'recovery');
@@ -1377,21 +1389,17 @@ function report(n, { rules, errors }) {
     }
   }
 
-  // A refusal costs a turn every time, and a rule that refuses the same shape all week isn't teaching:
-  // something keeps showing sessions the bad form (#65). The bar is for the review's 7-day window
-  // (more than one a day), from more than one session, so a single runaway agent doesn't count. A
-  // refusal answered as test or intended is left out, and a rule that no longer exists isn't listed.
-  const refused = rules.map((r) => {
-    const ev = events.filter((e) => e.kind === 'block' && e.rule === r.id && !dismissed(e));
-    return { r, ev, sess: new Set(ev.map((e) => e.session_id).filter(Boolean)).size };
-  }).filter((x) => x.ev.length >= REFUSED_OFTEN.refusals && x.sess >= REFUSED_OFTEN.sessions).sort((a, b) => b.ev.length - a.ev.length);
+  const refused = refusedOften(log90.filter((e) => new Date(e.ts) >= since), { rules, dismissed, noSource: config().noSource });
   if (refused.length) {
     p();
     p('## Refused often');
-    p(`Rules that refused ${REFUSED_OFTEN.refusals} or more times in ${REFUSED_OFTEN.sessions} or more sessions. Find where the refused form comes from (step 6).`);
-    for (const { r, ev, sess } of refused) {
-      p(`- ${r.id} [${r.state} ${r.action}] ${ev.length} refusals in ${sess} sessions`);
-      for (const e of ev.slice(-3)) p(`  refused: ${callText(e)}`);
+    p(`Rules that refused ${REFUSED_OFTEN.refusals} or more times in ${REFUSED_OFTEN.sessions} or more sessions, leaving out refusals today's rules wouldn't make. Step 6 says what to try for each, in order. A row that says nothing teaches it has been through that: at most, judge the hint that was added for it.`);
+    for (const x of refused) {
+      const then = x.was && `${refusedPer100(x.was)} on ${x.was.on}`;
+      p(`- ${x.r.id} [${x.r.state} ${x.r.action}] ${x.events.length} refusals in ${counted(x.sessions, 'session')}, ${counted(x.agents, 'agent')}, ${counted(x.projects, 'project')}${x.now.agents ? `; ${refusedPer100(x.now)}` : ''}${x.quiet ? ` (${then}); nothing teaches it` : ''}`);
+      if (x.quiet) continue;
+      if (x.rose) p(`  ROSE from ${then}, when a search found nothing that teaches it: search again`);
+      for (const e of x.events.slice(-3)) p(`  refused: ${callText(e)}`);
     }
   }
 
