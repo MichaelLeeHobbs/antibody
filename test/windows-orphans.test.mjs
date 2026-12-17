@@ -31,6 +31,24 @@ test('a left-over server with curly quotes in its command line is named, quotes 
   }
 });
 
+test('listening ports are read from netstat whatever language Windows is in (#119)', () => {
+  const netstat = (listening, established) => [
+    '',
+    '  TCP    0.0.0.0:135            0.0.0.0:0              ' + listening + '       1040',
+    '  TCP    127.0.0.1:5173         0.0.0.0:0              ' + listening + '       4242',
+    '  TCP    127.0.0.1:5173         127.0.0.1:50219        ' + established + '     4242',
+    '  TCP    127.0.0.1:50219        127.0.0.1:5173         ' + established + '     4343',
+    '  TCP    [::1]:5174             [::]:0                 ' + listening + '       4242',
+    '  TCP    [::1]:50220            [::1]:5174             ' + established + '     4343',
+    '  UDP    0.0.0.0:5353           *:*                                    4444',
+    '',
+  ].join('\r\n');
+  const want = [[1040, ['135']], [4242, ['5173', '5174']]];
+  assert.deepEqual([...pack.listeningPorts(netstat('LISTENING', 'ESTABLISHED'))], want);
+  // German ABHÖREN: netstat writes it in the console's code page, so read as UTF-8 the Ö is lost.
+  assert.deepEqual([...pack.listeningPorts(netstat('ABH�REN', 'HERGESTELLT'))], want);
+});
+
 test('a process list that does not parse throws an error that says how it is broken, and quotes none of it', () => {
   const said = (text) => {
     try { pack.parseProcesses(text); } catch (e) { return [e.name, e.message]; }
