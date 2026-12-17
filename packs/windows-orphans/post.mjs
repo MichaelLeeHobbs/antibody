@@ -18,8 +18,8 @@ export function parseProcesses(text) {
 export default function afterStop(input) {
   if (process.platform !== 'win32') return null;
   if (!/^(TaskStop|KillShell|KillBash)$/.test(input.tool_name)) return null;
-  // Without UTF-8, Windows PowerShell writes to a pipe in the console's code page, which turns a curly
-  // quote in any command line into a plain ", after ConvertTo-Json has done its escaping (#117).
+  // Without UTF-8, Windows PowerShell writes to a pipe in the console's code page. Many (437, 850)
+  // turn a curly quote in a command line into a plain ", after ConvertTo-Json's escaping (#117).
   const ps = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
   const procs = parseProcesses(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12000, windowsHide: true }));
   const alive = new Set(procs.map((p) => p.ProcessId));

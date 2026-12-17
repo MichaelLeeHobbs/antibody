@@ -26,7 +26,7 @@ test('a left-over server with curly quotes in its command line is named, quotes 
     assert.ok(line.includes(`port ${port()}:`), line);
     assert.ok(line.includes('“dev”'), line);
   } finally {
-    process.kill(pid);
+    try { process.kill(pid); } catch {}
     h.done();
   }
 });
