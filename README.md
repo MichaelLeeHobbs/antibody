@@ -288,6 +288,14 @@ There's one file per root cause, `issues/AB-0001.md`: JSON front matter, then a 
 
 "Seen again" means a sighting: a `failure`, `timeout`, `stall` or `interrupt` that matches `when`, a matching event of a kind `when.kind` names (an issue about a slow command lists `slow`), or one added by hand with `issue seen`. A `block`, `ask`, `warn`, `hint`, `shadow` hit or `rewrite` is the issue's rule working, so on its own it is not a sighting and doesn't make an issue recurring. Neither is any other kind `when.kind` doesn't name: an issue about a slow command counts `slow` calls only when its `when.kind` lists `slow`. `antibody issues` and `antibody report` count the same way.
 
+A lesson that says something can't be done was learned in one place, and often holds only there. Its issue says where, in `limit`:
+
+```json
+"limit": { "on": "the OPS board", "tried": "mycli task edit OPS-1 --points 3", "because": "that board's edit screen has no points field", "worksOn": "the WEB board" }
+```
+
+A session then reads, after the issue's fix or after the message of a deny, ask, warn or hint that names the issue: "Known only for the OPS board: that board's edit screen has no points field. It works for the WEB board. Anywhere else, or once that has changed, this may not hold." `worksOn` may be left out. `issue add` refuses an incomplete `limit`, and the report marks one written by hand `BAD LIMIT`. Field reports, `export` and `bug` leave `limit` out. A rule that matches the place still names it in its match and cases, and an issue in its `when` and `seen` lines, so read what you send.
+
 One issue holds one lesson, since its status, its watch after a fix and the fix handed back all belong to the whole issue. The report marks an issue `OVERLOADED` when more than 4 live rules name it, and `NO MATCHER` when live rules name it but it has no `when`; the review settles both. `antibody issue split <id> <file.md> --rules <rule id,...>` takes one lesson out: the file becomes a new issue with its own `when` and `fix` (and `splitFrom`), the rules you name move to it, and the failures already in the log count for it at once, because sightings are counted through `when`. An issue whose many rules are one lesson all the same gets `"oneLesson": <number of rules>` and is marked again only when it has more.
 
 antibody only fixes Claude's own failures. When something is really a bug in your code, dependencies or CI, the review says so ("This is not an AI failure…"), keeps any part that was Claude's mistake, and archives the rest with `antibody issue archive <id> --project <why>`. That clears the issue's matcher (archived issues still match events otherwise) and retires the rules that name it.

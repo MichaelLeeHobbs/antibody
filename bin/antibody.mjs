@@ -10,7 +10,7 @@ import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, note
 import { crashes, friction, num } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
-import { createIssue, findMatches, hasMatcher, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
+import { createIssue, findMatches, formatIssue, hasMatcher, limitProblems, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
@@ -253,6 +253,8 @@ function issueFrom(file) {
   // A key nothing reads, or a "when" that is no object, would match every failure there is.
   const unknown = isObject(parsed.when ?? {}) ? Object.keys(parsed.when ?? {}).filter((k) => !WHEN_KEYS.includes(k)) : [JSON.stringify(parsed.when)];
   if (unknown.length) fail(`"when" takes an object with ${WHEN_KEYS.join(', ')}, not ${unknown.join(', ')}.`);
+  const bad = limitProblems(parsed.limit);
+  if (bad.length) fail(`"limit" says where something can't be done: ${bad.join('; ')}.`);
   // One `archive` moved is the same issue gone quiet; one archived by hand asks for a new issue.
   const dup = listIssues({ archived: true }).find((x) => !x.archivedAt && x.title.toLowerCase() === parsed.title.toLowerCase());
   if (dup) fail(`${dup.id} already has this title; add a sighting: ${CLI} issue seen ${dup.id} <text>`);
@@ -1191,7 +1193,9 @@ function bugDraft(eventId, issueId, outFile) {
     p('');
     p(`## Issue ${i.id}: ${scrub(i.title)}`);
     p('');
-    p(scrub(readText(join(i.archived ? paths().archive : paths().issues, `${i.id}.md`))));
+    // Its `limit` names the person's own projects and hosts, as the event's folder above does.
+    const { archived, limit, ...keep } = i;
+    p(scrub(formatIssue(keep)));
   }
   const text = out.join('\n') + '\n';
   if (!outFile) return text;
@@ -1319,6 +1323,10 @@ function report(n, { rules, errors }) {
   for (const i of heavy) p(`- OVERLOADED ${i.id} ${i.title}: ${liveRulesOf(i, rules).length} live rules${hasMatcher(i) ? '' : ' and no "when" matcher'}, so its numbers mix several lessons; split it (step 4)${i.archived ? ' (archived)' : ''}`);
   const unmatched = judgedIssues.filter((i) => !hasMatcher(i) && !heavy.includes(i));
   for (const i of unmatched) p(`- NO MATCHER ${i.id} ${i.title}: live rules (${liveRulesOf(i, rules).map((r) => r.id).join(', ')}) but no "when", so its failures aren't counted and its fix is never handed back; give it one (step 4)${i.archived ? ' (archived)' : ''}`);
+  for (const i of everyIssue.filter((x) => !x.archivedAt)) {
+    const bad = limitProblems(i.limit);
+    if (bad.length) p(`- BAD LIMIT ${i.id} ${i.title}: ${bad.join('; ')}; sessions aren't told where this lesson holds until it is right (step 4)${i.archived ? ' (archived)' : ''}`);
+  }
   const blind = issues.filter((i) => !hasMatcher(i) && !heavy.includes(i) && !unmatched.includes(i));
   if (blind.length) p(`- ${blind.length} issues have no "when" matcher, so their fix cannot be handed back at the moment of failure: ${blind.slice(0, 15).map((i) => i.id).join(', ')}${blind.length > 15 ? ', ...' : ''}`);
 

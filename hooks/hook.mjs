@@ -201,7 +201,7 @@ const [
   { createHash },
   { append, autoClass, errorText, isNoise, isRealTraffic, newId, notesByTarget, readEvents, redact, signature, commandHead, commandWords, trim },
   { evaluate, loadRules, makeContext, namedInput, toolIndex },
-  { findMatches, listIssues },
+  { findMatches, listIssues, readIssue, withLimit },
   { dialectFor, stages },
   { MISSING, suggest },
   { checkEnabled, due, mayTell, notice, whatsNew },
@@ -298,6 +298,12 @@ function firstUse(input, rule, shadow) {
 const ATTENDED = new Set(['default', 'acceptEdits', 'plan']);
 const unattended = (mode) => typeof mode === 'string' && mode !== '' && mode !== 'auto' && !ATTENDED.has(mode);
 
+// A rule's message with where its lesson holds. Its issue is read only when the rule speaks, and one
+// that can't be read costs that sentence, never the rule's verdict.
+function worded(rule, message) {
+  try { return rule.issue ? withLimit(message, readIssue(rule.issue)) : message; } catch { return message; }
+}
+
 async function pre(input) {
   const tool = input.tool_name;
   const real = isRealTraffic(input);
@@ -310,7 +316,7 @@ async function pre(input) {
   const { rules } = await loadRules();
   if (stale && real) try { writeFileSync(stateFile('tools.json'), JSON.stringify({ ...stale, tools: toolIndex(rules) })); } catch {}
   const ctx = makeContext({ tool, input: input.tool_input || {}, cwd: input.cwd, session: input.session_id, agentId: input.agent_id, agentType: input.agent_type });
-  const res = evaluate(ctx, rules);
+  const res = evaluate(ctx, rules, worded);
   const mode = input.permission_mode;
   const forPerson = res.decision === 'ask' && (mode === 'auto' || unattended(mode)) ? res.hits.find((h) => !h.shadow && h.action === 'ask' && h.rule.person === true) : undefined;
   const noPerson = res.decision === 'ask' && (Boolean(forPerson) || unattended(mode));
@@ -366,13 +372,13 @@ async function pre(input) {
   // deliver: `rule add` refuses one, but a rule file written by hand gets here, and it must not spend
   // its marker or log a delivery that said nothing.
   try {
-    const worded = (h) => typeof h.message === 'string' && h.message.trim() !== '';
-    const hints = real && hso.permissionDecision !== 'deny' ? res.hits.filter((h) => isHint(h) && worded(h) && firstUse(input, h.rule, h.shadow)) : [];
+    const hasText = (h) => typeof h.message === 'string' && h.message.trim() !== '';
+    const hints = real && hso.permissionDecision !== 'deny' ? res.hits.filter((h) => isHint(h) && hasText(h) && firstUse(input, h.rule, h.shadow)) : [];
     for (const h of hints) logHit(h, h.shadow ? 'shadow' : 'hint');
     const given = hints.filter((h) => !h.shadow);
     // Said and logged apart from a warn or rewrite on the same call. Each hint starts by saying what
     // it is and which rule sent it: with no lead-in it reads as part of the tool's own result.
-    const hint = tell(input, 'hint', given.map((h) => `antibody hint [${h.rule.id}]: ${h.message}`).join('\n'), { rules: given.map((h) => h.rule.id) });
+    const hint = tell(input, 'hint', given.map((h) => `antibody hint [${h.rule.id}]: ${worded(h.rule, h.message)}`).join('\n'), { rules: given.map((h) => h.rule.id) });
     if (hint) hso.additionalContext = [hso.additionalContext, hint].filter(Boolean).join('\n');
   } catch (e) {
     await crashed(e);
@@ -436,7 +442,7 @@ function failure(input) {
   if (!interrupt && named(tool, command)) remember(input, ev, hits.length > 0, auto);
   if (auto && !hits.length) return;
   const lines = [];
-  for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${i.fix || 'no fix recorded yet; see the issue file.'}`);
+  for (const i of hits.slice(0, 3)) lines.push(`Known issue ${i.id} (${i.title}): ${withLimit(i.fix || 'no fix recorded yet; see the issue file.', i)}`);
   // A path that isn't there: no rule can stop a wrong guess, so the tracked files or folders of that
   // name come back with the failure. Read names a file, Glob a folder, Grep either. The paths go to
   // the model only; the log keeps how many there were.

@@ -10,7 +10,7 @@ import { HOOK, ROOT, call, cli, events, tempHome } from './helpers.mjs';
 
 const DAY = 864e5;
 const VERSION = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
-const EVALUATE = 'export function evaluate(ctx, rules) {';
+const EVALUATE = "export function evaluate(ctx, rules, worded = (rule, message) => message) {";
 
 // A copy of the plugin with a fault put in on purpose, as a release could ship one. `edits` maps a
 // file in the plugin to a change of its text.

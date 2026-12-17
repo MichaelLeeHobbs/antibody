@@ -39,6 +39,16 @@ Everything the review judges is judged per issue: whether the fix held, the watc
 - **The new watch starts at the old fix or at the lesson's own last enforced rule, whichever is later.** The old date alone would mark a lesson recurring for failures from before its rule existed, and the next review would strengthen a rule that works.
 - **The review decides what a lesson is.** Which rules belong together is in their messages, and no count can tell. antibody finds the issue and does the moving.
 
+## Where a "can't" holds
+
+A field couldn't be set through a tracker's CLI on one board, whose edit screen lacked it. The rule learned from that said the CLI can't set the field and to ask a person. It kept sessions away from a call that worked on other boards, and still did after the field was added to that one (#114).
+
+- **The place is a field on the issue, and code says it.** A blocked or failing session sees the rule's message or the issue's fix and nothing else, so a place recorded anywhere else helps only a person reading the file. `limit` is added to the fix and to the message of every deny, ask, warn and hint that names the issue, so it can't be left out of one.
+- **Text that is sent doesn't have to name the place.** The name is often a private project's or host's. A title and a fix go into field reports and a message into `export`, and no pattern recognises a board's name. Messages name the cause and say "that board", and the name is in `limit`, which field reports, `export` and `bug --issue` leave out. That covers those texts and no more: a rule that matches the place names it in its match and cases, which `export` prints, and an issue in its `when`, which `bug --issue` does.
+- **`on`, `tried` and `because` are required, `worksOn` isn't.** The first three are what turns "it can't" into a claim that can be checked again. Where it works is often not known. Nothing guesses from the wording that a lesson is a "can't": on the maintainer's install about a third of the issues contain such words, whatever they are about.
+- **The matcher is the review's job, with a pass case as proof.** The same call aimed elsewhere must pass. Where the call doesn't show its target, only a warn or a hint is allowed, since a deny would refuse it where it works. A `limit` on an older rule changes what the rule says and not what it stops, so the review narrows the rule in the same run.
+- **No expiry and no re-test.** antibody can't run someone's CLI to see whether a cause is gone, and a date would retire claims that are still true. A session that is told the cause can see that it has changed and say so.
+
 ## Rules on any tool
 
 Rules began as checks on shell commands and file writes, and the pre-call hook ran only for those tools. In one install's log, 61% of the failures that matched an issue named in `learned.md` were on tools rules couldn't see, and 77% of all failures happened in subagents. So the hook also runs for Grep, Glob, Agent, Task and MCP tools, and a data rule can match any tool's input and say whose calls it is for:
