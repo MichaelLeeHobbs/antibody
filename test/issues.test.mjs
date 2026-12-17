@@ -96,3 +96,41 @@ test('`issues` and `report` agree: the rule acting is not counted, a stall after
   assert.doesNotMatch(section, /AB-0001/, 'an issue that is holding is not listed');
   h.done();
 });
+
+test('bookkeeping is never a sighting: `issues`, `report` and `archive` agree on an issue that names it (#127)', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const dir = join(h.env.ANTIBODY_HOME, 'issues');
+  mkdirSync(dir, { recursive: true });
+  const build = { title: 'the build runs long', when: { kind: 'background', command: 'build' } };
+  const recent = fixedIssue({ ...build });
+  const quiet = fixedIssue({ ...build, id: 'AB-0002', title: 'the same, fixed long ago', fixedAt: ago(60 * DAY) });
+  for (const i of [recent, quiet]) writeFileSync(join(dir, `${i.id}.md`), formatIssue({ ...i, body: 'body' }));
+  const log = [3, 2, 1].map((n) => ev('background', n * HOUR, { command: 'npm run build', ranMs: 600000 }));
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl'), log.map((e) => JSON.stringify(e)).join('\n') + '\n');
+
+  const list = cli(h.env, 'issues').out;
+  assert.match(list, /^watching +0x  AB-0001 /m);
+  assert.match(list, /^fixed +0x  AB-0002 /m);
+  assert.match(cli(h.env, 'report').out, /^2 issues: (watching 1, fixed 1|fixed 1, watching 1)\.$/m);
+  assert.match(cli(h.env, 'archive').out, /^archived 1 fixed, quiet issues/);
+  assert.match(cli(h.env, 'issues').out, /AB-0001[^]*^1 issues$/m, 'only the quiet one was archived');
+  h.done();
+});
+
+test('`issue add` refuses a when.kind that names bookkeeping, alone or in a list', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const f = join(h.dir, 'issue.md');
+  const add = (kind) => {
+    writeFileSync(f, formatIssue({ title: 'the build runs long', when: { kind, command: 'build' }, body: 'body' }));
+    return cli(h.env, 'issue', 'add', f);
+  };
+  for (const kind of ['background', ['slow', 'background']]) {
+    const r = add(kind);
+    assert.equal(r.code, 1, JSON.stringify(kind));
+    assert.match(r.err, /"when\.kind" can't name background/);
+  }
+  assert.equal(add(['slow', 'timeout']).code, 0);
+  h.done();
+});

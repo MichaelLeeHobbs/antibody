@@ -10,7 +10,7 @@ import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, note
 import { crashes, friction, num } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
-import { createIssue, findMatches, formatIssue, hasMatcher, limitProblems, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
+import { createIssue, findMatches, formatIssue, hasMatcher, limitProblems, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, statusLog, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
@@ -253,6 +253,8 @@ function issueFrom(file) {
   // A key nothing reads, or a "when" that is no object, would match every failure there is.
   const unknown = isObject(parsed.when ?? {}) ? Object.keys(parsed.when ?? {}).filter((k) => !WHEN_KEYS.includes(k)) : [JSON.stringify(parsed.when)];
   if (unknown.length) fail(`"when" takes an object with ${WHEN_KEYS.join(', ')}, not ${unknown.join(', ')}.`);
+  const own = [].concat(parsed.when?.kind || []).filter((k) => BOOKKEEPING.has(k));
+  if (own.length) fail(`"when.kind" can't name ${own.join(', ')}: antibody logs that for its own records, and it never counts as an issue coming back. For a command that runs too long, name slow.`);
   const bad = limitProblems(parsed.limit);
   if (bad.length) fail(`"limit" says where something can't be done: ${bad.join('; ')}.`);
   // One `archive` moved is the same issue gone quiet; one archived by hand asks for a new issue.
@@ -702,7 +704,7 @@ async function main() {
 
     case 'issues': {
       const all = flag('--all');
-      const events = readEvents({ since: days(90) });
+      const events = statusLog();
       const list = listIssues({ archived: all });
       for (const i of list) say(`${status(i, events).padEnd(9)} ${String(sightings(i, events)).padStart(3)}x  ${i.id}  ${i.title}${hasMatcher(i) ? '' : '  (no matcher)'}`);
       say(`${list.length} issues`);
@@ -752,7 +754,7 @@ async function main() {
         say(`added ${i.id}: ${i.title} (split from ${id})`);
         say(`moved to it: ${[ids.join(', '), i.seen.length ? `${i.seen.length} "seen" line(s)` : ''].filter(Boolean).join(', and ')}`);
         say(i.fixedAt ? `its watch starts at ${i.fixedAt.slice(0, 16)}` : `${id} has no fix date, so ${i.id} is open until: ${CLI} issue fix ${i.id}`);
-        const its = readEvents({ since: days(90) }).filter((e) => sighted(i, e));
+        const its = statusLog().filter((e) => sighted(i, e));
         say(its.length ? `${its.length} logged sighting(s) in the last 90 days match its "when"` : 'No logged sighting in the last 90 days matches its "when". Check it against a failed call these rules are about, unless none is logged.');
         const both = its.filter((e) => sighted(parent, e)).length;
         if (both) say(`${both} of them still match ${id} too, so they count for both: narrow the "when" of ${id}`);
@@ -1056,7 +1058,7 @@ async function main() {
     }
 
     case 'archive': {
-      const events = readEvents({ since: days(90) });
+      const events = statusLog();
       let moved = 0;
       let back = 0;
       for (const i of listIssues({ archived: true })) {
@@ -1208,7 +1210,7 @@ function report(n, { rules, errors }) {
   // antibody's own bookkeeping (session starts, what it said) is `friction`'s to count, not the review's.
   const work = (e) => !BOOKKEEPING.has(e.kind);
   const events = readEvents({ since }).filter(work);
-  const log90 = readEvents({ since: days(90) });
+  const log90 = statusLog();
   const all90 = log90.filter(work);
   // An archived issue is still known: the hook hands back its fix (a hand-archived one has no matcher
   // left). One `archive` moved there that has failed again since its fix is listed with the active
