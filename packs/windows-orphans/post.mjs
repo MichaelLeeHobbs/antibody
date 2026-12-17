@@ -15,6 +15,17 @@ export function parseProcesses(text) {
   }
 }
 
+// Listening ports by process id. Windows translates netstat's state column (a German one says
+// ABHÖREN), so a listening row is known by its foreign address: 0.0.0.0:0 or [::]:0 (#119).
+export function listeningPorts(netstat) {
+  const ports = new Map();
+  for (const l of netstat.split('\n')) {
+    const m = l.match(/^\s*TCP\s+\S+:(\d+)\s+(?:0\.0\.0\.0|\[::\]):0\s.*\s(\d+)\s*$/);
+    if (m) ports.set(+m[2], [...(ports.get(+m[2]) || []), m[1]]);
+  }
+  return ports;
+}
+
 export default function afterStop(input) {
   if (process.platform !== 'win32') return null;
   if (!/^(TaskStop|KillShell|KillBash)$/.test(input.tool_name)) return null;
@@ -23,11 +34,8 @@ export default function afterStop(input) {
   const ps = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
   const procs = parseProcesses(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12000, windowsHide: true }));
   const alive = new Set(procs.map((p) => p.ProcessId));
-  const ports = new Map();
-  for (const l of execFileSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).split('\n')) {
-    const m = l.match(/^\s*TCP\s+\S+:(\d+)\s+\S+\s+LISTENING\s+(\d+)/);
-    if (m) ports.set(+m[2], [...(ports.get(+m[2]) || []), m[1]]);
-  }
+  // No `-p TCP`: it leaves out IPv6, where a server on `localhost` often listens.
+  const ports = listeningPorts(execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000, windowsHide: true }));
   const orphans = procs.filter((p) => /^node(\.exe)?$/i.test(p.Name) && ports.has(p.ProcessId) && !alive.has(p.ParentProcessId));
   if (!orphans.length) return null;
   const list = orphans.map((p) => `  pid ${p.ProcessId}, port ${[...new Set(ports.get(p.ProcessId))].join('/')}: ${(p.CommandLine || '').slice(0, 160)}`).join('\n');
