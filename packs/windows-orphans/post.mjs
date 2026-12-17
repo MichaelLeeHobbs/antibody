@@ -3,11 +3,25 @@
 // parent is gone, so the session ends it now instead of hitting EADDRINUSE later.
 import { execFileSync } from 'node:child_process';
 
+// Throws rather than skipping the check: the hook logs what a pack throws, and doctor shows it. A
+// JSON error's own message quotes the text, here people's command lines, so the hook would cut it.
+export function parseProcesses(text) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    const t = text.trim();
+    const how = !t ? 'it is empty' : !t.startsWith('[') ? 'other text comes before it' : !t.endsWith(']') ? 'it is cut short' : 'it is broken inside';
+    throw new Error(`the process list from PowerShell is not valid JSON: ${how}`);
+  }
+}
+
 export default function afterStop(input) {
   if (process.platform !== 'win32') return null;
   if (!/^(TaskStop|KillShell|KillBash)$/.test(input.tool_name)) return null;
-  const ps = 'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
-  const procs = JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12000, windowsHide: true }));
+  // Without UTF-8, Windows PowerShell writes to a pipe in the console's code page, which turns a curly
+  // quote in any command line into a plain ", after ConvertTo-Json has done its escaping (#117).
+  const ps = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
+  const procs = parseProcesses(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12000, windowsHide: true }));
   const alive = new Set(procs.map((p) => p.ProcessId));
   const ports = new Map();
   for (const l of execFileSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).split('\n')) {
