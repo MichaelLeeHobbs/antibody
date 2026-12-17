@@ -10,7 +10,7 @@ import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, note
 import { crashes, friction } from '../lib/friction.mjs';
 import { gh, ghReady } from '../lib/gh.mjs';
 import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
-import { createIssue, findMatches, hasMatcher, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, without, writeIssue } from '../lib/issues.mjs';
+import { createIssue, findMatches, hasMatcher, listIssues, liveRulesOf, overloaded, parseIssue, readIssue, rulesOf, sighted, sightings, splitIssue, status, WHEN_KEYS, without, writeIssue } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
@@ -249,7 +249,10 @@ function sayOverloaded(list, rules) {
 function issueFrom(file) {
   const text = readText(file);
   const parsed = text.startsWith('---\n') ? parseIssue(text, file) : { title: text.split('\n')[0].replace(/^#+\s*/, ''), body: text };
-  if (!parsed.title) fail('The issue needs a title.');
+  if (!(typeof parsed.title === 'string' && parsed.title.trim())) fail('The issue needs a title.');
+  // A key nothing reads, or a "when" that is no object, would match every failure there is.
+  const unknown = isObject(parsed.when ?? {}) ? Object.keys(parsed.when ?? {}).filter((k) => !WHEN_KEYS.includes(k)) : [JSON.stringify(parsed.when)];
+  if (unknown.length) fail(`"when" takes an object with ${WHEN_KEYS.join(', ')}, not ${unknown.join(', ')}.`);
   // One `archive` moved is the same issue gone quiet; one archived by hand asks for a new issue.
   const dup = listIssues({ archived: true }).find((x) => !x.archivedAt && x.title.toLowerCase() === parsed.title.toLowerCase());
   if (dup) fail(`${dup.id} already has this title; add a sighting: ${CLI} issue seen ${dup.id} <text>`);
@@ -724,7 +727,8 @@ async function main() {
         const usage = 'Usage: issue split <id> <file.md> --rules <rule id,...>';
         const ids = [...new Set((opt('--rules') || fail(usage)).split(',').map((s) => s.trim()).filter(Boolean))];
         const [id, file] = args;
-        if (!id || !file || !ids.length) fail(usage);
+        // `--rules a, b` leaves b behind as an argument: refuse it rather than move only a.
+        if (!id || !file || !ids.length || args.length > 2) fail(usage);
         const from = readIssue(id) || fail(`No issue ${id}`);
         const fields = issueFrom(file);
         if (!hasMatcher(fields)) fail('The new issue needs a "when" matcher of its own: without one its failures aren\'t counted and its fix is never handed back.');
@@ -737,7 +741,7 @@ async function main() {
         const moved = ids.map((x) => on.find((r) => r.id === x) || fail(`${x} is not a rule of ${id}. Its rules: ${on.map((r) => r.id).join(', ') || 'none'}`));
         const coded = moved.filter((r) => r.source === 'guard' && r.issue);
         if (coded.length) fail(`${coded.map((r) => r.id).join(', ')}: a guard names its issue in its own code, so port it to data rules first (${CLI} guard port).`);
-        const stray = without(fields.seen, from.seen);
+        const stray = without(fields.seen ?? [], from.seen);
         if (stray.length) fail(`"seen" lines move from ${id} only as it has them, word for word. It has no: ${stray.join(' | ')}`);
         const { child, parent } = splitIssue(from, fields, moved);
         const i = createIssue(child);
@@ -751,7 +755,7 @@ async function main() {
         const both = its.filter((e) => sighted(parent, e)).length;
         if (both) say(`${both} of them still match ${id} too, so they count for both: narrow the "when" of ${id}`);
         const left = liveRulesOf(parent, rules).filter((r) => !ids.includes(r.id)).length;
-        say(left || hasMatcher(parent) ? `${id} keeps ${left} live rule(s)` : `${id} has no live rule and no "when" left. If every lesson in it has moved: ${CLI} issue archive ${id} "split into issues of one lesson each"`);
+        say(left ? `${id} keeps ${left} live rule(s)` : `${id} has no live rule left. If every lesson in it has moved: ${CLI} issue archive ${id} "split into issues of one lesson each"`);
         return;
       }
       if (sub === 'fix' || sub === 'seen') {

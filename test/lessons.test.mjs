@@ -114,7 +114,7 @@ test('issue split: the rules, the seen line and the fix date move, and the log a
   // The last lesson out leaves an issue with nothing in it.
   const rest = cli(s.h.env, 'issue', 'split', 'AB-0001', s.file({ title: 'the rest', when: { command: 'never-logged' }, fix: 'x' }), '--rules', 'twg.comment,twg.link,twg.move');
   assert.match(rest.out, /^No logged sighting in the last 90 days matches its "when"\./m);
-  assert.match(rest.out, /^AB-0001 has no live rule and no "when" left\. .* issue archive AB-0001 /m);
+  assert.match(rest.out, /^AB-0001 has no live rule left\. .* issue archive AB-0001 /m);
   s.h.done();
 });
 
@@ -122,6 +122,7 @@ test('issue split says when the old matcher still takes the new lesson\'s failur
   const s = setup({ issues: [{ ...catchAll, when: { command: '^twg' }, fixedAt: undefined }], rules: [rule('get')], log: [{ ts: ago(DAY), command: 'twg get --id A-1' }] });
   const out = cli(s.h.env, 'issue', 'split', 'AB-0001', s.file(getLesson), '--rules', 'twg.get').out;
   assert.match(out, /^1 of them still match AB-0001 too, so they count for both: narrow the "when" of AB-0001$/m);
+  assert.match(out, /^AB-0001 has no live rule left\. .* issue archive AB-0001 /m, 'a matcher with no rule behind it only counts the failures twice');
   assert.match(out, /^AB-0001 has no fix date, so AB-0002 is open until: .* issue fix AB-0002$/m);
   assert.equal(s.issue('AB-0002').fixedAt, undefined);
   s.h.done();
@@ -135,6 +136,9 @@ test('issue split refuses what would lose or blur a lesson, and then changes not
   const before = [s.issue('AB-0001'), s.rules()];
   for (const [why, got, want] of [
     ['no matcher', split({ when: {} }), /needs a "when" matcher of its own/],
+    ['a misspelt "when" key, which would match everything', split({ when: { cmd: 'twg get' } }), /"when" takes an object with tool, .*, not cmd\./],
+    ['a "when" that is no object', split({ when: 'twg get' }), /not "twg get"\./],
+    ['a space after the comma', cli(s.h.env, 'issue', 'split', 'AB-0001', s.file(getLesson), '--rules', 'twg.get,', 'twg.link'), /Usage: issue split/],
     ['no fix', split({ fix: ' ' }), /needs a "fix" of its own/],
     ['a title already taken', split({ title: 'Another' }), /AB-0002 already has this title/],
     ['another issue\'s rule', split({}, 'twg.get,twg.link'), /twg\.link is not a rule of AB-0001\. Its rules: twg\.get, g\.twg/],
