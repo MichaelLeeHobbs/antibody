@@ -189,6 +189,7 @@ Data rules live in `rules/*.json` in the data folder. The review adds them, and 
 - **Rewrite operations:** `renameFlag`, `dropFlag`, `insertAfterName`, `replace` (a regex on the stage, with `$1` groups). A rewrite tells the session one line, `antibody rewrote this command [<rule id>]: <message>`, never the rewritten command. `"quiet": true` rewrites without a word, for a change that is spelling only (`tail -5 a b` to `tail -n 5 a b`); it is accepted only on `rewrite`.
 - **Scope:** `scope.os`, `scope.cwd` and `scope.agent`. `{ "cwd": "/web-app(/|$)" }` makes a rule project-only. `agent` is `"main"` (the main session's calls), `"subagent"` (any subagent's) or a regex on the agent type, such as `"^Explore$"`.
 - **Cases:** every rule needs at least one `fire` and one `pass` case. A bare string is a shell command. An object can name the `command` (with `to`, the rewrite it must become), a `file_path`, any tool's `input`, the `tool`, and the agent: `agent_type` (a subagent of that type) or `agent_id`. Without an agent, the case is the main session's call. Without a `tool`, a case that gives a `command` runs on the rule's first shell tool and any other case on the rule's first tool; `*` stands for Bash, so a `*` rule's cases run on Bash unless the case names a tool. A case on a tool or from an agent the rule doesn't cover passes by design, which is how a rule with an empty `match` gets its `pass` case; it also means such a `pass` case says nothing about the rule's `match`.
+- **When two rules match the same call,** a deny beats an ask, and of two denies (or two asks) the most specific one gives the message. Every warn is shown as well. The most specific rule is the one whose `match`, in this order: needs the most literal text (command name, flags and the characters its regexes can't do without, the shortest branch of an alternation; a name or flag its `command` regex spells out too counts once), then sets the most conditions (`match` and `scope` keys), then leaves the fewest alternatives (`push` before `push|pull`). A shipped rule and a guard are code with nothing to measure, so a data rule's deny comes before theirs; a shipped ask always comes before a local one. Only a full tie falls back on load order: packs as `config.json` lists them, then `rules/` by file name and position, then `guards/`. Two rewrites run in the same order, shipped ones first. `rule add`, `rule promote`, `antibody test` and `antibody report` print such a pair as an overlap, and the review narrows, merges or retires one of the two.
 
 A rule on another tool's input, for subagents only:
 
@@ -211,7 +212,7 @@ A rule on another tool's input, for subagents only:
 }
 ```
 
-`antibody rule add <file.json>` adds a rule in shadow after running its cases. It refuses an unknown `match` key, `scope` key or action, a `rewrite` on a tool that isn't a shell, and a `match`, `tools` list or `scope.agent` of the wrong shape, and names what it refused: a misspelt key would otherwise be ignored and the rule would fire far too often.
+`antibody rule add <file.json>` adds a rule in shadow after running its cases. It refuses an unknown `match` key, `scope` key or action, a `rewrite` on a tool that isn't a shell, and a `match`, `tools` list or `scope.agent` of the wrong shape, and names what it refused: a misspelt key would otherwise be ignored and the rule would fire far too often. The rule goes into the file in `rules/` that the first part of its id names (`git.force-push` into `git.json`, an id with no dot into `local.json`), after the rules already there; `--into <name>` picks another file. Which file a rule sits in matters only in a full tie (above), so you can regroup the folder by hand.
 
 Of a call's input, a hit logs three things and nothing else, redacted and trimmed like everything in the log:
 
@@ -300,7 +301,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 
 - `note [<event id> | --rule <rule id>] [--type fix|test|intended]`: a session's answer to an event. The prefixes `test:` and `intended:` set the type too, and the review learns only from `fix` notes. With no event id the note goes to the newest failure, timeout, stall, interrupt, block or slow call of the last day; with `--rule` it goes to that rule's newest event of the last 7 days (a hint, warn, ask, block, rewrite or shadow hit), in the working directory when there is one there, which is how a session disputes a hint or a warning: those name their rule, not an event;
 - `issues`, `issue show|add|fix|seen|archive`, `search`;
-- `rules`, `rule add|promote|demote|retire`, `test`;
+- `rules`, `rule add [--into <name>]`, `rule promote|demote|retire`, `test` (also lists lint findings and overlapping rules);
 - `guard port`: move a local guard's checks into data rules (see "Your own rules");
 - `apply [<date> <n>]`: apply one of the review's proposals (see "The review");
 - `snapshot` and `replay --before`: re-run logged calls through old and new rules and list changed verdicts;
