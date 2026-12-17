@@ -163,6 +163,21 @@ if (event === 'PreToolUse' && typeof input.tool_name === 'string' && !ALWAYS.has
   } catch {}
 }
 
+// How many characters of a Read's or a shell call's result the model was given. Claude Code replaces
+// shell output over 30,000 characters with a 2 KB preview and names the file that holds the rest;
+// `stdout` still carries 30,000 of it here, so only that name tells. An image or a PDF has no text.
+function givenChars(input) {
+  const r = input.tool_response;
+  const len = (s) => (typeof s === 'string' ? s.length : 0);
+  if (input.tool_name === 'Read') return r?.type === 'text' ? len(r.file?.content) : 0;
+  return r?.persistedOutputPath || r?.isImage ? 0 : len(r?.stdout) + len(r?.stderr);
+}
+const isLarge = (input) => config().largeOutputChars > 0 && givenChars(input) >= config().largeOutputChars;
+// The after-call hook runs on Read for its large results alone, so every other one leaves here.
+try {
+  if (event === 'PostToolUse' && input.tool_name === 'Read' && !isLarge(input)) process.exit(0);
+} catch {}
+
 // Loaded after that exit, so it costs little more than Node starting. A release whose files fail to
 // import is recorded like any other crash.
 let modules;
@@ -421,8 +436,9 @@ function failure(input) {
   const hits = findMatches(ev);
   // A recovery is a later shell call that runs the same command, so only a shell call with a command
   // name is watched. The watch is one per agent: a failed Read armed it with no command, ended the
-  // watch on an earlier shell failure, and a later `FOO=1` read as its fix (#47). The after-call hook
-  // doesn't run on Read, Grep or Glob, so they get no recovery (decided on #47).
+  // watch on an earlier shell failure, and a later `FOO=1` read as its fix (#47). No Read,
+  // Grep or Glob gets a recovery (decided on #47): the after-call hook doesn't run on Grep or Glob,
+  // and on Read it leaves at once unless the result is large (#113).
   if (!interrupt && named(tool, command)) remember(input, ev, hits.length > 0, auto);
   if (auto && !hits.length) return;
   const lines = [];
@@ -491,6 +507,24 @@ function stalePlan(input, tool, command) {
     `antibody: your task list hasn't changed in ${mins} min, and this call was ${what}. The person follows progress on that list, not in chat. ` +
     'If it no longer shows the step you are on, update it now (mark what is done, start the current step). If it is still right, carry on.'
   );
+}
+
+// A result this large stays in the context for the rest of the session, and most of it is often not
+// needed. Each one is logged; the cheaper form is named once per agent and tool, as a hint is, and the
+// call is never refused (#113). A Read that gave a range has used the form the text names.
+function largeOutput(input) {
+  const read = input.tool_name === 'Read';
+  const ti = input.tool_input || {};
+  const ranged = read && (ti.offset !== undefined || ti.limit !== undefined);
+  const hint = ranged ? undefined : firstUse(input, { id: read ? 'large-output:read' : 'large-output:shell' }) ? 'given' : 'had';
+  const chars = givenChars(input);
+  const ev = log(input, { kind: 'large-output', cwd: input.cwd, tool: input.tool_name, command: read ? undefined : ti.command, input: read ? ti : undefined, chars, hint });
+  if (hint !== 'given') return null;
+  const form = read
+    ? 'When you need only part of a file this size, Read it with offset and limit, or Grep for the lines first.'
+    : 'When you need only part of an output this size: count or list files first (grep -c, grep -l), use the Grep tool with head_limit, print a line range and not the whole file, or run git diff --stat before the diff.' +
+      (input.agent_id ? '' : ' For a wide search, an Explore subagent hands back only what it found.');
+  return tell(input, 'large-output', `antibody: that result put ${chars.toLocaleString('en-US')} characters in your context. ${form} If you needed all of it, carry on.`, { about: ev.id });
 }
 
 async function post(input) {
@@ -566,6 +600,10 @@ async function post(input) {
         `If the task hung or misbehaved, record why in one line: ${cliFor(bg?.tool)} note ${ev.id} "<why it hung>". If you stopped it on purpose and it was fine, run: ${cliFor(bg?.tool)} note ${ev.id} --type intended "<why you stopped it>"`,
       { about: ev.id },
     ));
+  }
+  if ((tool === 'Read' || SHELLS.has(tool)) && isLarge(input)) {
+    const large = largeOutput(input);
+    if (large) context.push(large);
   }
   // Packs can add their own after-call checks (windows-orphans names leftover dev servers).
   for (const name of config().packs) {
