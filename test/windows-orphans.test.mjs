@@ -1,0 +1,46 @@
+// The windows-orphans pack's after-call check, run against real processes.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import afterStop, * as pack from '../packs/windows-orphans/post.mjs';
+import { call, tempHome } from './helpers.mjs';
+
+// A node server whose parent has exited, as TaskStop leaves one. It ends itself if the test can't.
+const SERVER = "/*“dev”*/require('net').createServer().listen(0,'127.0.0.1',function(){require('fs').writeFileSync(process.env.PORT_FILE,String(this.address().port))});setTimeout(process.exit,60000)";
+const PARENT = "const c=require('child_process').spawn(process.execPath,['-e',process.env.SERVER],{detached:true,stdio:'ignore',windowsHide:true});c.unref();process.stdout.write(String(c.pid))";
+
+test('a left-over server with curly quotes in its command line is named, quotes intact (#117)', { skip: process.platform !== 'win32' }, async () => {
+  const h = tempHome();
+  const portFile = join(h.dir, 'port');
+  const pid = Number(spawnSync(process.execPath, ['-e', PARENT], { env: { ...process.env, SERVER, PORT_FILE: portFile }, encoding: 'utf8' }).stdout);
+  assert.ok(pid > 0, 'the server started');
+  try {
+    const port = () => (existsSync(portFile) ? readFileSync(portFile, 'utf8') : '');
+    for (const end = Date.now() + 20000; !port() && Date.now() < end;) await sleep(50);
+    assert.ok(port(), 'the server is listening');
+    const line = afterStop(call('TaskStop', { task_id: 'b1' })).split('\n').find((l) => l.includes(`pid ${pid},`));
+    assert.ok(line, 'the server is in the list');
+    assert.ok(line.includes(`port ${port()}:`), line);
+    assert.ok(line.includes('“dev”'), line);
+  } finally {
+    try { process.kill(pid); } catch {}
+    h.done();
+  }
+});
+
+test('a process list that does not parse throws an error that says how it is broken, and quotes none of it', () => {
+  const said = (text) => {
+    try { pack.parseProcesses(text); } catch (e) { return [e.name, e.message]; }
+    return null;
+  };
+  const why = (how) => ['Error', `the process list from PowerShell is not valid JSON: ${how}`];
+  assert.deepEqual(said(''), why('it is empty'));
+  assert.deepEqual(said('\r\n'), why('it is empty'));
+  assert.deepEqual(said('[{"ProcessId":4,"CommandLine":"node --token s3cret'), why('it is cut short'));
+  assert.deepEqual(said('WARNING: s3cret\r\n[{"ProcessId":4}]\r\n'), why('other text comes before it'));
+  assert.deepEqual(said('[{"ProcessId":4,"CommandLine":"node "s3cret""}]\r\n'), why('it is broken inside'));
+  assert.equal(said('[{"ProcessId":4}]\r\n'), null);
+});
