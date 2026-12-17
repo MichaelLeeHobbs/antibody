@@ -105,6 +105,20 @@ A long run can do the work and still look stuck: the person checks the task list
 
 Two limits keep the reminder to where it works. A subagent shares its parent's session id but can't update the list the person watches, so it is never reminded and its own list never resets the session's clock (up to 2026-12-06, 43% of reminders went to subagents and none led to an update). And each reminder the list doesn't answer doubles the wait for the next: 15 minutes, then 30, then 60. A session whose list is still right is told so a few times, not 48. When the list changes after a reminder, a `plan-update` event records how soon.
 
+## Large outputs
+
+A tool result stays in the context for the rest of the session, so one that is larger than it needed to be costs every turn after it. antibody logs such results and names the cheaper form; it never refuses the call or shortens the result (#113). Wasted effort is worth a warning, not a block: only the session knows whether it needed the whole file.
+
+The settings come from 45 days of transcripts on one machine (206,547 successful results in 887 sessions and 3,780 agents, counting a main session as one, with 472 million characters of tool text):
+
+- **Read and the shells only.** Bash held 54% of the text and Read 36%; Grep held 4%, every MCP tool together 1.3% and WebFetch 1.1%. Claude Code replaces shell output over 30,000 characters and Grep output over about 20,000 with a 2 KB preview, so no Grep result arrived at 20,000 or more. A hook on Grep would start a process on every call and never speak. Read has no such cut (its largest was 121,845).
+- **20,000 characters.** At or over it were 3,654 results: 1.8% of all calls and 23% of the text. 15,000 takes in 6,507 results (34%), where a whole source file of ordinary size starts to count; 25,000 leaves 2,107 (16%) and, with the cut at 30,000, only a thin band of shell output.
+- **Once per agent and tool.** At 20,000 that is 1,765 hints in those 45 days, about 0.1% of the tool text. The large results that came later in an agent already told held 9.7% of it, and that is the most the hint could save. How much it does save isn't known: the log shows it, as the `had` results against the `given` ones.
+
+What counts is the text the model was given. A shell result with `persistedOutputPath` in the hook's input was replaced by a preview (its `stdout` there still has 30,000 characters), and an image or a PDF has no text. A Read with an `offset` or a `limit` is logged but told nothing, since it already used the form the hint names, and it doesn't use the hint up. A subagent isn't told about Explore subagents. `large-output` is bookkeeping: most large results are fine, and counting them as trouble would hide what went wrong.
+
+The after-call hook has to run on every Read to see the large ones. It leaves before its modules load when the result is small, so a Read costs about Node's own start.
+
 ## Measuring antibody itself
 
 Everything antibody does to a session costs it something: a message is tokens, and a refusal, a Stop block or a note sent on its own is a turn. `antibody friction` adds that up per 100 sessions, next to the checks that what antibody prevents is still prevented, so a change that makes it quieter can be told from one that makes it worse.

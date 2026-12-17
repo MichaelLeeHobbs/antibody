@@ -10,6 +10,12 @@ Claude Code notices an update only when the version changes, so every release bu
   - **A task started with `run_in_background` gets a `background` event** with its command and run time when it ends by itself. It is bookkeeping, like `session`: the report doesn't count it, since such a task is meant to run long ([#61](https://github.com/MichaelLeeHobbs/antibody/issues/61)).
 
   The time of a task that ends after its session's last Stop stays unknown. Expect more and longer `slow` events from this release, with no change in behaviour behind them.
+- **A large tool output gets a hint, and is never blocked** ([#113](https://github.com/MichaelLeeHobbs/antibody/issues/113)). A result stays in the context for the rest of the session, and on the maintainer's machine the 2.8% of Read and shell results with 20,000 characters or more held 23% of all tool text. Now:
+  - **The first large Read and the first large shell result in each session or subagent name the cheaper form:** `offset` and `limit` or a Grep first, a count or a file list before the matches, `head_limit`, a line range, `git diff --stat`, or an Explore subagent for a wide search. The call's result isn't touched. A Read of a range is told nothing.
+  - **Every one is logged as `large-output`** with its size, its command or file, and whether its agent had the hint. `antibody report` lists the costliest shapes under "Large outputs", and the review uses them to tune its hints. It is bookkeeping, like `session`, so no count of failures changes.
+  - **`largeOutputChars` in `config.json` sets the threshold** (20000; 0 turns the hint and the log off). Output that Claude Code already cuts to a short preview doesn't count, which is why Grep and Glob aren't covered: at their default limits they never arrive this large.
+
+  The after-call hook now runs on Read too, which adds a Node start to each one.
 
 By hand: nothing.
 
