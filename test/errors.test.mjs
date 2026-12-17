@@ -143,7 +143,7 @@ test('something thrown that is not an Error, by a pack\'s after-call check, is l
 test('windows-orphans: a process list that does not parse is logged with how it is broken, and none of its text', { skip: process.platform !== 'win32' }, () => {
   const h = tempHome();
   cli(h.env, 'init', '--packs', 'windows-orphans');
-  const root = plugin(h, { 'packs/windows-orphans/post.mjs': (s) => s.replace(/Get-CimInstance [^']*/, 'Write-Output s3cret') });
+  const root = plugin(h, { 'packs/windows-orphans/post.mjs': (s) => s.replace(/execFileSync\('powershell\.exe', .*?\}\)/, "'s3cret'") });
   assert.equal(run(h, root, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'b1' }) }).status, 0);
   const [e, ...more] = errors(h);
   assert.deepEqual(more, []);
