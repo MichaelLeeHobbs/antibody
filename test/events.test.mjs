@@ -1,6 +1,6 @@
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { ROOT, tempHome } from './helpers.mjs';
@@ -8,9 +8,19 @@ import { ROOT, tempHome } from './helpers.mjs';
 const h = tempHome();
 process.env.ANTIBODY_HOME = h.env.ANTIBODY_HOME;
 process.env.CLAUDE_CONFIG_DIR = h.env.CLAUDE_CONFIG_DIR;
-const { redact, scrub, trim } = await import('../lib/events.mjs');
+const { readEvents, redact, scrub, trim } = await import('../lib/events.mjs');
 const { loadRules, testRule } = await import('../lib/rules.mjs');
 after(() => h.done());
+
+test('readEvents gives one event per id, the newest line of it, wherever rotate left the older one', () => {
+  const at = (s) => `2026-12-01T00:00:0${s}.000Z`;
+  mkdirSync(h.env.ANTIBODY_HOME, { recursive: true });
+  const log = join(h.env.ANTIBODY_HOME, 'events.jsonl');
+  const lines = [{ id: 'e1', ts: at(3), ranMs: 900 }, { id: 'e1', ts: at(1), ranMs: 130 }, { id: 'e2', ts: at(2) }, { ts: at(4) }, { ts: at(5) }];
+  writeFileSync(log, lines.map((e) => JSON.stringify(e)).join('\n') + '\n');
+  assert.deepEqual(readEvents().map((e) => [e.id, e.ts, e.ranMs]), [['e2', at(2), undefined], ['e1', at(3), 900], [undefined, at(4), undefined], [undefined, at(5), undefined]]);
+  rmSync(log);
+});
 
 // Built at run time, so no fixture here reads as a live credential to a secret scanner.
 const fake = (prefix, n, ch = 'a') => prefix + ch.repeat(n);

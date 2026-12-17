@@ -2,6 +2,17 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
+## Unreleased
+
+- **A call that goes to the background is logged with its whole run time** ([#116](https://github.com/MichaelLeeHobbs/antibody/issues/116)). When a call ran past its timeout, Claude Code moved it to the background and the hook heard nothing more. Its `slow` event had only the time up to the move, and a call moved before `slowMs` had no event at all. On the maintainer's install, 15 moved calls had really run 125 to 699 seconds. Now:
+  - **The Stop and SubagentStop hooks read when a background task ended** from the notice Claude Code puts in the session's transcript. The transcript is read only when the session has a task on record that isn't still running.
+  - **A moved call is still one `slow` event.** It is logged at the move, so a call that never ends is in the log too. When the task ends or is stopped, a second line with the same id gives the whole time, and everything that reads the log takes the newest line of an id. A call moved before `slowMs` is logged when it ends, if its whole time is over `slowMs`. A task the session stops still gets its `stall` event, as before.
+  - **A task started with `run_in_background` gets a `background` event** with its command and run time when it ends by itself. It is bookkeeping, like `session`: the report doesn't count it, since such a task is meant to run long ([#61](https://github.com/MichaelLeeHobbs/antibody/issues/61)).
+
+  The time of a task that ends after its session's last Stop stays unknown. Expect more and longer `slow` events from this release, with no change in behaviour behind them.
+
+By hand: nothing.
+
 ## 0.11.1 (2026-12-07)
 
 - **antibody keeps its helper scripts in its own data folder, not the shared `~/.claude/bin`** ([#104](https://github.com/MichaelLeeHobbs/antibody/issues/104)). The review patched the helper scripts its rules and `learned.md` lines send sessions to in `~/.claude/bin`, a folder the person and other plugins use too. A script of the same name there could overwrite antibody's fix or be overwritten by it, and a cleanup of that folder left every rule naming it pointing at nothing, with no sign why. Now:

@@ -184,6 +184,73 @@ test('stalls: a killed background task and an interrupted call are both logged',
   h.done();
 });
 
+test('a call moved to the background is counted once, with its whole run time, when its task ends', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  // The Stop check is off and the turn is one a Stop hook forced: neither may keep a run time from the log.
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'config.json'), JSON.stringify({ noteCheck: false }));
+  const bg = join(h.env.ANTIBODY_HOME, 'state', 'bg');
+  const transcript = join(h.dir, 'session.jsonl');
+  writeFileSync(transcript, '');
+  // A shell call that began `before` seconds ago and is now in the background as task `id`, which then
+  // ends `total` seconds after the call began.
+  const began = {};
+  const background = (id, command, before, input = {}, extra = {}) => {
+    const c = call('Bash', { command, ...input }, extra);
+    began[id] = Date.now() - before * 1000;
+    mkdirSync(join(h.env.ANTIBODY_HOME, 'state', 'calls'), { recursive: true });
+    writeFileSync(join(h.env.ANTIBODY_HOME, 'state', 'calls', `${c.session_id}-${c.tool_use_id}.json`), JSON.stringify({ ts: began[id] }));
+    hook(h.env, { hook_event_name: 'PostToolUse', ...c, tool_response: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: id } });
+    return c;
+  };
+  const ends = (id, total) => writeFileSync(transcript, JSON.stringify({ type: 'queue-operation', operation: 'enqueue', timestamp: new Date(began[id] + total * 1000).toISOString(), sessionId: 'test-session', content: `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>` }) + '\n', { flag: 'a' });
+  const stop = (extra = {}) => hook(h.env, { hook_event_name: 'Stop', session_id: 'test-session', cwd: '/repo', transcript_path: transcript, stop_hook_active: true, ...extra });
+  const slow = () => cli(h.env, 'report', '--days', '7').out.split('## Stalls and interrupts')[1].split('\n## ')[0].split('\n').filter((l) => / slow /.test(l)).map((l) => l.replace(/^.* slow after /, '').replace(/^13\ds/, 'the move')).sort();
+
+  const gate = background('bgate', 'pnpm gate', 130, {}, { agent_id: 'a1', agent_type: 'builder' });
+  background('bquick', 'pnpm quick', 10);
+  background('bshort', 'pnpm short', 10);
+  background('basked', 'pnpm dev', 10, { run_in_background: true });
+  background('bother', 'pnpm other', 130, {}, { session_id: 'other-session' });
+  // A record from before this release: its slow event, if any, can't be found again.
+  writeFileSync(join(bg, 'bold.json'), JSON.stringify({ ts: (began.bold = Date.now() - 130e3), how: 'moved', tool: 'Bash', command: 'pnpm old', session_id: 'test-session', cwd: '/repo' }));
+
+  // Still running: what is known so far stays, so a call that never ends is in the log too.
+  stop({ background_tasks: [{ id: 'bgate', type: 'shell', status: 'running' }] });
+  assert.deepEqual(slow(), ['the move: "pnpm gate"', 'the move: "pnpm other"']);
+  assert.equal(readdirSync(bg).length, 6);
+
+  const quick = readFileSync(join(bg, 'bquick.json'), 'utf8');
+  for (const [id, total] of [['bgate', 900], ['bquick', 300], ['bshort', 30], ['basked', 600], ['bother', 900], ['bold', 900]]) ends(id, total);
+  stop({ hook_event_name: 'SubagentStop', agent_id: 'a1' });
+  assert.deepEqual(slow(), ['300s: "pnpm quick"', '900s: "pnpm gate"', 'the move: "pnpm other"'], 'each moved call once; another session\'s call is left to its own Stop');
+  assert.deepEqual(readdirSync(bg), ['bother.json'], 'a finished task has no record left');
+  const all = events(h.env, { all: true });
+  assert.deepEqual(all.filter((e) => e.kind === 'background').map((e) => [e.command, e.ranMs]), [['pnpm dev', 600e3]], 'a task started there on purpose is timed, not called slow');
+  const whole = all.filter((e) => e.kind === 'slow' && e.command === 'pnpm gate').at(-1);
+  assert.deepEqual([whole.agent_id, whole.agent_type, whole.call, whole.ranMs], ['a1', 'builder', gate.tool_use_id, 900e3], 'it stays the call of the agent that made it');
+  assert.equal(Date.parse(whole.ts), began.bgate + 900e3, 'dated when the task ended, not when a Stop saw it');
+  assert.doesNotMatch(cli(h.env, 'report', '--days', '7').out, /Events: [^\n]*\bbackground \d/);
+  stop();
+  assert.equal(events(h.env, { all: true }).length, all.length, 'a second Stop finds nothing left to log');
+
+  // Two Stops side by side can both read a record before either deletes it.
+  writeFileSync(join(bg, 'bquick.json'), quick);
+  stop();
+  assert.equal(slow().filter((l) => l.includes('pnpm quick')).length, 1, 'a call two Stops logged is counted once');
+
+  // A moved call that hung until it was stopped: its one slow event gets the time up to the stop.
+  background('bhung', 'pnpm hung', 130);
+  const f = join(bg, 'bhung.json');
+  writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, 'utf8')), ts: Date.now() - 900e3 }));
+  hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bhung' }), tool_response: 'stopped' });
+  const hung = slow().filter((l) => l.includes('pnpm hung'));
+  assert.equal(hung.length, 1);
+  assert.match(hung[0], /^90\ds/);
+  assert.ok(!events(h.env, { all: true }).some((e) => e.kind === 'error'));
+  h.done();
+});
+
 test('a milestone with a stale task list gets one reminder, and only in a session that keeps a list', () => {
   const h = tempHome();
   cli(h.env, 'init');

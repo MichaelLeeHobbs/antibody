@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addRule, cli, tempHome } from './helpers.mjs';
-import { holdsBack, replayRule, shellCalls } from '../lib/transcripts.mjs';
+import { completions, holdsBack, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { compile } from '../lib/rules.mjs';
 
 // One transcript line per tool call and one per its result, as Claude Code writes them.
@@ -82,6 +82,30 @@ test('each call counts once; a hang is a failure; workflow agents, subagent scop
   assert.deepEqual(c.calls.map((x) => [x.command, x.outcome, x.agentId]).sort(), [['twg push --force', 'ok', ''], ['twg push --force h', 'failed', ''], ['twg push --force w', 'ok', 'a7']].sort());
   const mainOnly = compile({ ...twgForce, scope: { agent: 'main' } });
   assert.equal(replayRule(mainOnly, c.calls).ok.length, 1, 'the subagent call is not the main session\'s');
+  h.done();
+});
+
+test('only the queued notice of a finished task says when it ended', () => {
+  const h = tempHome();
+  const file = join(h.dir, 's.jsonl');
+  const notice = (id, status, summary = 'x') => `<task-notification>\n<task-id>${id}</task-id>\n${status ? `<status>${status}</status>\n` : ''}<summary>${summary}</summary>\n</task-notification>`;
+  const queue = (content, { operation = 'enqueue', timestamp = '2026-12-01T00:00:05Z' } = {}) => JSON.stringify({ type: 'queue-operation', operation, timestamp, content });
+  writeFileSync(file, [
+    queue(notice('done1', 'completed')),
+    queue(notice('done1', 'completed'), { operation: 'remove', timestamp: '2026-12-01T00:09:00Z' }),
+    JSON.stringify({ type: 'user', timestamp: '2026-12-01T00:09:00Z', message: { content: notice('done1', 'completed') } }),
+    queue(notice('failed1', 'failed')),
+    queue(notice('killed1', 'killed')),
+    queue(notice('progress1', null, 'printed <status>completed</status>')),
+    chat,
+    queue(`why did I get ${notice('quoted1', 'completed')}`),
+    queue(notice('undated1', 'completed'), { timestamp: 'soon' }),
+    '{"type":"queue-operation","operation":"enqueue","content":"<task-notification>',
+  ].join('\n'));
+  const at = Date.parse('2026-12-01T00:00:05Z');
+  assert.deepEqual([...completions(file)], [['done1', at], ['failed1', at], ['killed1', at]]);
+  assert.equal(completions(join(h.dir, 'nowhere.jsonl')).size, 0);
+  assert.equal(completions(undefined).size, 0);
   h.done();
 });
 
