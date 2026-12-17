@@ -184,7 +184,7 @@ try {
 const [
   { spawn },
   { createHash },
-  { append, autoClass, errorText, isNoise, isRealTraffic, notesByTarget, readEvents, redact, signature, commandHead, commandWords, trim },
+  { append, autoClass, errorText, isNoise, isRealTraffic, newId, notesByTarget, readEvents, redact, signature, commandHead, commandWords, trim },
   { evaluate, loadRules, makeContext, namedInput, toolIndex },
   { findMatches, listIssues },
   { dialectFor, stages },
@@ -513,11 +513,12 @@ async function post(input) {
     // run_in_background. Until 2026-12, only the first kind was recorded, so a stop of the second
     // logged no command, though it held most of the real hangs. Only the structured field is read
     // for a moved call: any command's output can say "ID: x". The record names the call's fields as
-    // the hook input does, for settle()'s log(); `slow` is the event already logged for it, or null.
+    // the hook input does, for settle()'s log(). `event` is the id of the one event the call gets, and
+    // `slow` says it is in the log already.
     const r = input.tool_response;
     const bgId = r && typeof r === 'object' && typeof r.backgroundTaskId === 'string' ? r.backgroundTaskId : null;
     const id = bgId || (ti.run_in_background ? (typeof r === 'string' ? r : JSON.stringify(r ?? '')).match(BG_ID)?.[1] : null);
-    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', tool, command: redact(ti.command), session_id: input.session_id, agent_id: input.agent_id, agent_type: input.agent_type, tool_use_id: input.tool_use_id, cwd: input.cwd, slow: slow?.id ?? null }));
+    if (id) writeFileSync(stateFile('bg', `${safe(id)}.json`), JSON.stringify({ ts: started || Date.now(), how: ti.run_in_background ? 'asked' : 'moved', tool, command: redact(ti.command), session_id: input.session_id, agent_id: input.agent_id, agent_type: input.agent_type, tool_use_id: input.tool_use_id, cwd: input.cwd, event: slow?.id ?? newId(), slow: !!slow }));
     const sf = stateFile('sessions', `${who(input)}.json`);
     const m = readJson(sf);
     if (m) {
@@ -550,7 +551,7 @@ async function post(input) {
     // 81 up to 2026-12-06, long or short, so it is logged as that and asks nothing. A record from
     // before `how` existed was always one of these. A task moved there, or one with no record, asks.
     const asked = bg && (bg.how || 'asked') === 'asked';
-    if (bg?.slow) logSlow(bg, { id: bg.slow, cwd: bg.cwd, tool: bg.tool, command: bg.command, ranMs: Date.now() - bg.ts });
+    if (bg?.slow) logSlow(bg, { id: bg.event, cwd: bg.cwd, tool: bg.tool, command: bg.command, ranMs: Date.now() - bg.ts });
     const ev = log(input, { kind: 'stall', cwd: input.cwd, tool: bg ? 'Bash' : tool, command: bg?.command, task: id, ranMs: bg ? Date.now() - bg.ts : undefined, how: bg?.how, signature: signature('Bash', bg?.command, 'stall'), auto: asked ? 'intended' : undefined });
     if (!asked) context.push(tell(
       input,
@@ -591,12 +592,14 @@ async function settle(input) {
     const name = `${safe(id)}.json`;
     const r = open.get(name);
     if (!r) continue;
-    // Stops can run side by side (a subagent's and its parent's): the one whose delete works logs.
+    // Stops can run side by side (a subagent's and its parent's), and on some systems both deletes
+    // work. Both then log the id in the record, which readEvents() counts once.
     try { rmSync(join(dir, name)); } catch { continue; }
-    const run = { ts: new Date(at).toISOString(), cwd: r.cwd, tool: r.tool, command: r.command, ranMs: Math.max(0, at - r.ts) };
+    // A record an older version wrote doesn't say whether the call was logged.
+    if (!r.event) continue;
+    const run = { id: r.event, ts: new Date(at).toISOString(), cwd: r.cwd, tool: r.tool, command: r.command, ranMs: Math.max(0, at - r.ts) };
     if (r.how !== 'moved') log(r, { kind: 'background', ...run });
-    // With no `slow` field (a record an older version wrote) nothing says whether the call was logged.
-    else if (r.slow || (r.slow === null && run.ranMs > config().slowMs)) logSlow(r, { ...(r.slow && { id: r.slow }), ...run });
+    else if (r.slow || run.ranMs > config().slowMs) logSlow(r, run);
   }
 }
 

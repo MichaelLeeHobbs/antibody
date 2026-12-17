@@ -219,6 +219,7 @@ test('a call moved to the background is counted once, with its whole run time, w
   assert.deepEqual(slow(), ['the move: "pnpm gate"', 'the move: "pnpm other"']);
   assert.equal(readdirSync(bg).length, 6);
 
+  const quick = readFileSync(join(bg, 'bquick.json'), 'utf8');
   for (const [id, total] of [['bgate', 900], ['bquick', 300], ['bshort', 30], ['basked', 600], ['bother', 900], ['bold', 900]]) ends(id, total);
   stop({ hook_event_name: 'SubagentStop', agent_id: 'a1' });
   assert.deepEqual(slow(), ['300s: "pnpm quick"', '900s: "pnpm gate"', 'the move: "pnpm other"'], 'each moved call once; another session\'s call is left to its own Stop');
@@ -231,6 +232,11 @@ test('a call moved to the background is counted once, with its whole run time, w
   assert.doesNotMatch(cli(h.env, 'report', '--days', '7').out, /Events: [^\n]*\bbackground \d/);
   stop();
   assert.equal(events(h.env, { all: true }).length, all.length, 'a second Stop finds nothing left to log');
+
+  // Two Stops side by side can both read a record before either deletes it.
+  writeFileSync(join(bg, 'bquick.json'), quick);
+  stop();
+  assert.equal(slow().filter((l) => l.includes('pnpm quick')).length, 1, 'a call two Stops logged is counted once');
 
   // A moved call that hung until it was stopped: its one slow event gets the time up to the stop.
   background('bhung', 'pnpm hung', 130);
