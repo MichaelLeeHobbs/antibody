@@ -140,6 +140,19 @@ test('something thrown that is not an Error, by a pack\'s after-call check, is l
   h.done();
 });
 
+test('windows-orphans: a process list that does not parse is logged with how it is broken, and none of its text', { skip: process.platform !== 'win32' }, () => {
+  const h = tempHome();
+  cli(h.env, 'init', '--packs', 'windows-orphans');
+  const root = plugin(h, { 'packs/windows-orphans/post.mjs': (s) => s.replace(/Get-CimInstance [^']*/, 'Write-Output s3cret') });
+  assert.equal(run(h, root, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'b1' }) }).status, 0);
+  const [e, ...more] = errors(h);
+  assert.deepEqual(more, []);
+  assert.deepEqual([e.name, e.message], ['Error', 'the process list from PowerShell is not valid JSON: other text comes before it']);
+  assert.match(e.frame, /^packs\/windows-orphans\/post\.mjs:\d+$/);
+  assert.doesNotMatch(rawLog(h), /s3cret/);
+  h.done();
+});
+
 test('a hint that fails on its way out is logged, and the call goes through', () => {
   const h = home();
   mkdirSync(join(h.env.ANTIBODY_HOME, 'guards'), { recursive: true });
