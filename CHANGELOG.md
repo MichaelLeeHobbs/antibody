@@ -4,6 +4,10 @@ Claude Code notices an update only when the version changes, so every release bu
 
 ## Unreleased
 
+- **The review looks once for what teaches a refused form, then leaves the row alone** ([#112](https://github.com/MichaelLeeHobbs/antibody/issues/112)). Many refusals are the model's own habit: no file teaches the form, each agent is refused about once, and the same rows came back in every review with the same empty search. Now:
+  - **A "Refused often" row says how many agents and projects the refusals came from,** and how many there were per 100 agents that ran.
+  - **`antibody rule no-source <id>` records that the search found nothing.** The row is then one line, with that day's rate, until the rate rises by at least 3 refusals and more than half. Then it is marked `ROSE` and shown in full again.
+  - **Review step 6 gives the order to try:** check that the rule is right, then a rewrite, then a hint if about 2 or more of every 100 agents are refused, then leave it.
 - **A call that goes to the background is logged with its whole run time** ([#116](https://github.com/MichaelLeeHobbs/antibody/issues/116)). When a call ran past its timeout, Claude Code moved it to the background and the hook heard nothing more. Its `slow` event had only the time up to the move, and a call moved before `slowMs` had no event at all. On the maintainer's install, 15 moved calls had really run 125 to 699 seconds. Now:
   - **The Stop and SubagentStop hooks read when a background task ended** from the notice Claude Code puts in the session's transcript. The transcript is read only when the session has a task on record that isn't still running.
   - **A moved call is still one `slow` event.** It is logged at the move, so a call that never ends is in the log too. When the task ends or is stopped, a second line with the same id gives the whole time, and everything that reads the log takes the newest line of an id. A call moved before `slowMs` is logged when it ends, if its whole time is over `slowMs`. A task the session stops still gets its `stall` event, as before.
