@@ -516,7 +516,7 @@ test('a rule added, retired or edited in place changes what the next call does',
   assert.equal(loads(glob), 0);
 
   // The file is edited in place to the same size: the folder's own time does not change, the file's does.
-  const f = join(h.env.ANTIBODY_HOME, 'rules', 'glob.everything.json');
+  const f = join(h.env.ANTIBODY_HOME, 'rules', 'glob.json');
   const text = readFileSync(f, 'utf8');
   assert.match(text, /"retired"/);
   writeFileSync(f, text.replace('"retired"', '"enforce"'));
