@@ -4,7 +4,7 @@ import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileS
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, pluginDisabled, readUserConfig, updateUserConfig } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, pluginDisabled, readUserConfig, updateUserConfig, writeWhole } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, isEventId, noteType, notesByTarget, parseNote, readEvents, redact, scrub, signature } from '../lib/events.mjs';
 import { crashes, friction } from '../lib/friction.mjs';
@@ -156,7 +156,7 @@ function saveRuleState(id, state) {
     if (!r) continue;
     r.state = state;
     r.stateChanged = new Date().toISOString().slice(0, 10);
-    writeFileSync(f, JSON.stringify(Array.isArray(v) ? list : r, null, 2) + '\n');
+    writeWhole(f, JSON.stringify(Array.isArray(v) ? list : r, null, 2) + '\n');
     return `rules/${basename(f)}`;
   }
   // Shipped rules and local guards keep their files; their state lives in config.json.
@@ -212,10 +212,9 @@ function fileRules(list, into) {
     }
     files.get(name).added.push(r);
   }
-  ensureDir(paths().rules);
   for (const { full, had, added } of files.values()) {
     const all = [...had, ...added];
-    writeFileSync(full, JSON.stringify(all.length === 1 ? all[0] : all, null, 2) + '\n');
+    writeWhole(full, JSON.stringify(all.length === 1 ? all[0] : all, null, 2) + '\n');
   }
   return [...files].map(([name, { added }]) => ({ name, added }));
 }
@@ -1266,7 +1265,7 @@ function report(n, { rules, errors }) {
   if (pairs.length) {
     p();
     p('## Overlapping rules');
-    p('Pairs of live rules that act on the same call, shadow rules counted as if enforced. "Same shape": a fire case of one fires the other too. Settle each pair in this run (step 6).');
+    p('Pairs of live rules that act on the same call, shadow rules counted as if enforced. "Same shape": a fire case of one fires the other too. Step 6 says how to settle each pair.');
     for (const o of pairs) {
       p(`- ${describeOverlap(o)}`);
       p(`  e.g. ${caseText(o.example)}`);

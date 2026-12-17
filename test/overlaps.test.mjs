@@ -41,6 +41,11 @@ test('the most specific deny gives the reason, in whichever order the rules load
     ['one of several names', { name: 'git' }, { name: ['git', 'hub'] }, 'git push'],
     ['one flag of several', { name: 'git', anyFlag: ['-f'] }, { name: 'git', anyFlag: ['-f', '-n'] }, 'git push -f'],
     ['text, though the name is asked for twice', { command: '^git\\s+push\\s+-f' }, { name: 'git', command: '^git\\s+push' }, 'git push -f'],
+    ['text, though the name is asked for twice, as a list', { name: 'git', command: '^git\\s+push\\s+-f' }, { name: ['git'], command: '^git\\s+push' }, 'git push -f'],
+    ['one of several names the command spells too', { name: 'pnpm', command: '^pnpm\\s+install' }, { name: ['npm', 'pnpm'], command: '^(?:npm|pnpm)\\s+install' }, 'pnpm install'],
+    ['text, though the flag is asked for twice', { command: 'push\\s+origin\\s+--force' }, { command: 'push.*--force', hasFlag: '--force' }, 'git push origin --force'],
+    ['text, though one flag of several is asked for twice', { command: 'push\\s+origin\\s+--force' }, { command: 'push.*--force', anyFlag: ['--force'] }, 'git push origin --force'],
+    ['text, though the flag with a value is asked for twice', { command: 'push\\s+origin\\s+--repo' }, { command: 'push.*--repo', flagValue: { '--repo': '.' } }, 'git push origin --repo x'],
   ];
   for (const [why, narrow, broad, command] of table) {
     const rules = [rule('broad', broad), rule('narrow', narrow)];
@@ -88,7 +93,11 @@ test('a pair is found by its cases, says which rule answers, and is gone once on
   const [pair, ...more] = overlaps(load(write, transition));
   assert.deepEqual(more, []);
   assert.equal(describe(pair), 'twg.hidden-write [enforce deny] + twg.hidden-transition [enforce deny]: same shape (1 of 2 fire cases of twg.hidden-write, 1 of 1 fire cases of twg.hidden-transition). twg.hidden-transition answers: it ranks as the more specific.');
-  assert.deepEqual(ids(overlaps(load(write, { ...transition, state: 'shadow' }))), [['twg.hidden-write', 'twg.hidden-transition']], 'a shadow rule counts');
+  const states = (w, t) => describe(overlaps(load({ ...write, state: w }, { ...transition, state: t }))[0]).split('. ')[1];
+  assert.equal(states('enforce', 'shadow'), 'Once twg.hidden-transition is enforced, twg.hidden-transition answers: it ranks as the more specific.', 'a shadow rule counts, and is not said to answer yet');
+  assert.equal(states('shadow', 'shadow'), 'Once twg.hidden-write and twg.hidden-transition are enforced, twg.hidden-transition answers: it ranks as the more specific.');
+  const ask = (id, match, source) => ({ ...rule(id, match, { action: 'ask', cases: { fire: ['twg x y'], pass: [] } }), source });
+  assert.match(describe(overlaps([ask('shipped', { name: 'twg' }, 'pack'), ask('local', { name: 'twg', command: 'x y' }, 'user')])[0]), /\. shipped answers: it is the shipped one\.$/);
   assert.deepEqual(overlaps(load(write, { ...transition, state: 'retired' })), []);
   const narrowed = { ...write, match: { ...write.match, command: '\\b(?:create|update)(?![\\w-])' } };
   assert.deepEqual(overlaps(load(narrowed, transition)), []);
@@ -155,6 +164,19 @@ test('rule add, rule promote, antibody test and the report each say an overlap, 
   cli(h.env, 'rule', 'retire', write.id);
   assert.doesNotMatch(cli(h.env, 'test').out, /OVERLAP/);
   assert.doesNotMatch(cli(h.env, 'report').out, /Overlapping rules/);
+  h.done();
+});
+
+test('the report names the tool of an overlapping call that had none of the fields its rules look for', () => {
+  const h = tempHome();
+  cli(h.env, 'init');
+  const missing = (field, other) => ({ id: `agent.${field}`, action: 'warn', tools: ['Agent'], match: { notInput: { [field]: '.' } }, message: `give a ${field}`, cases: { fire: [{ input: { prompt: 'x', [other]: 'y' } }], pass: [{ input: { prompt: 'x', [field]: 'y' } }] } });
+  addRule(h, missing('model', 'description'));
+  addRule(h, missing('description', 'model'));
+  pre(h, 'Agent', { prompt: 'do it' });
+  const report = cli(h.env, 'report');
+  assert.equal(report.code, 0, report.err);
+  assert.match(report.out, /agent\.model .+ \+ agent\.description .+: no shared case; 1 logged calls\..+\n {2}e\.g\. .*Agent/);
   h.done();
 });
 
