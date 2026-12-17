@@ -137,7 +137,8 @@ test('PostToolUseFailure: logs, classifies noise, and hands back a known fix', (
 
 test('stalls: a killed background task and an interrupted call are both logged', async () => {
   const h = tempHome();
-  cli(h.env, 'init');
+  // Not windows-orphans: after a stop it names any left-over node server on the machine (#123).
+  cli(h.env, 'init', '--packs', 'git-bash-windows');
   // Started in the background on purpose: its stop is logged as intended, with its command, and asks nothing.
   hook(h.env, { hook_event_name: 'PostToolUse', ...call('Bash', { command: 'npx tsx watch server.ts', run_in_background: true }), tool_response: 'Command running in background with ID: bash_3' });
   assert.equal(hook(h.env, { hook_event_name: 'PostToolUse', ...call('TaskStop', { task_id: 'bash_3' }), tool_response: 'stopped' }), null);
