@@ -48,6 +48,19 @@ Rules began as checks on shell commands and file writes, and the pre-call hook r
 
 Not verified: that Claude Code runs a plugin's pre-call hook for every tool the anchored matcher names, inside subagents too. That shows only in a real session.
 
+## When two rules match
+
+No two live rules should deny the same call: one mistake then gets two ids, two hit counts and two messages that drift apart. An overlap is a finding the review has to settle, and until it does, the most specific match wins (#110). Before, the first rule loaded won, so the name of the file a rule sat in decided (#115).
+
+**Specific means how much of the call a rule pins down,** measured on its `match` alone, so the answer is the same on every call and can be worked out before one. In order: the literal text the match needs, the number of conditions it sets, the fewest alternatives it leaves. Literal text is one number for the command name, the flags and the patterns together, because `{ "name": "git", "command": "push" }` and `{ "command": "^git\\s+push" }` say the same thing. It is what a pattern can't match without, not its length: `push|pull|fetch` is longer than `push` and matches more. It is an approximation of "matches fewer calls", which nothing short of the calls can show, and it only has to hold until the review runs.
+
+- **Code ranks below data.** A shipped rule or a guard has no `match` to measure. A data rule was written for one recorded mistake, so its message is the better guess.
+- **A shipped ask comes first.** An ask's text tells a person what they are approving, and a session can add a local rule: ranked by specificity, a local ask could stand in front of it. A deny has no such reader, and the call is refused either way. Shipped rewrites come first too, since local rules were written against what they leave.
+- **Only the one message changes.** Every match is still logged under its own id and every warn is still said, so nothing is lost from the evidence, and a warn about something else isn't dropped for sharing a call with a deny.
+- **A full tie keeps load order,** and the overlap line says that only the order of the files decides.
+
+**An overlap is worked out, never stored.** It isn't an issue, which is a failure of Claude's with sightings and a fix, and a stored record would need closing. `lib/overlaps.mjs` runs each live rule's fire cases through the others, and in the report each logged call a rule acted on, all with today's rules. So a pair shows up the moment `rule add` makes it, the nightly review reads it in the report, and it is gone when one of the rules no longer matches. A pair that shares a case is the same shape twice. One seen only on logged calls may be two mistakes in one command, which is for the review to judge. Shadow rules count as if enforced, because a promotion would make them so. Left out: hints (two are two lessons), a rewrite with a deny behind it (the deny is for what the rewrite can't fix), and two shipped rules, which no install can change (a test holds the packs to no two denies). `antibody test` lists overlaps without failing, since `apply` undoes a patch that raises the failing count.
+
 ## Hints
 
 In the same log, 83% of the failures that matched an issue named in `learned.md` were the first of their kind in their session or subagent, and many of those agents had `learned.md` loaded. An always-loaded list did not stop the first mistake, and every session pays for it whether it uses the tool or not. What was missing is the telling at the moment of use. A hint is that: a rule with action `hint`, whose message is delivered once in a session and once in each subagent, with the first call that matches its trigger.

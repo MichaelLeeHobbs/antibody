@@ -65,7 +65,7 @@ test('every hint has a marker of its own: ids that differ by case, past 80 chara
   // One file for all six: on a file system that ignores case, rule files named after the ids would collide too.
   const f = join(h.dir, 'six.json');
   writeFileSync(f, JSON.stringify(ids.map((id, k) => hintRule({ id, message: `hint ${k}` }))));
-  assert.equal(cli(h.env, 'rule', 'add', f).code, 0);
+  assert.equal(cli(h.env, 'rule', 'add', f, '--into', 'six').code, 0);
   for (const id of ids) assert.match(cli(h.env, 'rule', 'promote', id).out, /shadow -> enforce/);
 
   assert.equal(twg(h).additionalContext, ids.map((id, k) => told(id, `hint ${k}`)).join('\n'), 'all six are delivered with the first call');
@@ -87,7 +87,7 @@ test('rule add refuses a hint with no message, which would spend its marker and 
   const add = cli(h.env, 'rule', 'add', f);
   assert.equal(add.code, 1);
   assert.match(add.err, /^twg\.keys: action "hint" delivers the rule's "message"/);
-  assert.equal(existsSync(join(h.env.ANTIBODY_HOME, 'rules', 'mute.json')), false);
+  assert.doesNotMatch(cli(h.env, 'rules').out, /twg\.keys/);
   h.done();
 });
 

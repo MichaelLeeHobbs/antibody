@@ -13,6 +13,7 @@ import { format as formatHints, judge as judgeHints } from '../lib/hints.mjs';
 import { createIssue, listIssues, readIssue, sightings, status, writeIssue, findMatches } from '../lib/issues.mjs';
 import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
+import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
@@ -107,7 +108,9 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         the person's project (not Claude's) and retires its rules
   search <words...>                     issues containing every word
   rules [--state shadow|enforce|retired] every rule with its hits in the last 30 days
-  rule add <file.json>                  add local data rule(s); new rules start in shadow
+  rule add <file.json> [--into <name>]  add local data rule(s); new rules start in shadow. Each goes to
+                                        the file in rules/ that its id's first part names (git.push to
+                                        git.json), or to the one --into names
   rule promote|demote|retire <id>       change a rule's state
   guard port <guard id> <rules.json> [--apply] [--days N]
                                         check that data rules do what a local guard does: their own
@@ -121,7 +124,8 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         folder (CLAUDE.md, for one) asks a person first; one to any
                                         other file outside it is not applied but printed as a repo
                                         fix for the file's owner
-  test                                  run every rule's own cases (exit 1 on any failure)
+  test                                  run every rule's own cases (exit 1 on any failure), and list
+                                        lint findings and pairs of rules that act on the same call
   snapshot                              copy local rules and guards aside, for replay --before
   replay [--before <snapshot>] [--days N]  re-run logged calls through the rules
   replay --transcripts [--rule <id>] [--days N]
@@ -192,6 +196,36 @@ function checkNewRule(r, rules) {
   if (refused.length) fail(`${r.id}: ${refused.map((x) => x.message).join('\n')}`);
   for (const x of lints) say(`note: ${r.id}: ${x.message}`);
 }
+
+// Adds rules to the files in `rules/`, after the ones already there, and returns what it wrote to each.
+// With no `into`, a rule goes to the file its id's first part names, so a review that adds rules every
+// day doesn't add a file every day (#115). Every file is read before any is written.
+function fileRules(list, into) {
+  const files = new Map();
+  for (const r of list) {
+    const name = into || `${(r.id.includes('.') && r.id.split('.')[0].toLowerCase()) || 'local'}.json`;
+    if (!files.has(name)) {
+      const full = join(paths().rules, name);
+      let had = [];
+      try { if (existsSync(full)) had = [].concat(JSON.parse(readText(full))); } catch (e) { fail(`rules/${name} can't be read (${e.message}), so nothing was added. Fix that file, or name another with --into.`); }
+      files.set(name, { full, had, added: [] });
+    }
+    files.get(name).added.push(r);
+  }
+  ensureDir(paths().rules);
+  for (const { full, had, added } of files.values()) {
+    const all = [...had, ...added];
+    writeFileSync(full, JSON.stringify(all.length === 1 ? all[0] : all, null, 2) + '\n');
+  }
+  return [...files].map(([name, { added }]) => ({ name, added }));
+}
+
+// The pairs a rule on its way in (or into effect) makes with the live ones, said as it happens. It
+// refuses nothing: the most specific rule answers meanwhile, and the review settles the pair.
+function sayOverlaps(ids, rules) {
+  for (const o of overlaps(rules, { only: ids })) say(`note: OVERLAP  ${describeOverlap(o)} e.g. ${caseText(o.example)}`);
+}
+const caseText = (c) => JSON.stringify(redact(typeof c === 'string' ? c : c?.command ?? JSON.stringify(c?.input ?? c))).slice(0, 160);
 
 // `antibody test`'s failing count, so a change that makes it worse can be undone.
 function testRun() {
@@ -718,24 +752,24 @@ async function main() {
     case 'rule': {
       const sub = args.shift();
       if (sub === 'add') {
-        const file = args[0] || fail('Usage: rule add <file.json>');
+        const named = opt('--into');
+        if (named !== null && !/^[\w-][\w.-]*$/.test(named)) fail(`--into takes the name of a file in rules/, such as git.json, not ${JSON.stringify(named)}`);
+        const into = named && `${named.replace(/\.json$/i, '')}.json`;
+        const file = args[0] || fail('Usage: rule add <file.json> [--into <name>]');
         const list = [].concat(JSON.parse(readText(file)));
         const { rules } = await loadRules();
-        for (const r of list) {
-          checkNewRule(r, rules);
+        for (const [n, r] of list.entries()) {
+          checkNewRule(r, [...rules, ...list.slice(0, n)]);
           r.state = r.state || 'shadow';
           const f = testRule(compile(r));
           if (f.length) fail(`${r.id}: its own cases fail:\n${JSON.stringify(f, null, 2)}`);
         }
-        ensureDir(paths().rules);
-        const out = join(paths().rules, basename(file));
-        if (existsSync(out)) fail(`rules/${basename(file)} exists; pick another file name`);
-        writeFileSync(out, JSON.stringify(list.length === 1 ? list[0] : list, null, 2) + '\n');
-        say(`added ${list.map((r) => `${r.id} (${r.state})`).join(', ')} to rules/${basename(file)}`);
+        for (const { name, added } of fileRules(list, into)) say(`added ${added.map((r) => `${r.id} (${r.state})`).join(', ')} to rules/${name}`);
+        sayOverlaps(list.map((r) => r.id), (await loadRules()).rules);
         return;
       }
       const state = { promote: 'enforce', demote: 'shadow', retire: 'retired' }[sub];
-      if (!state) fail('Usage: rule add <file> | rule promote|demote|retire <id>');
+      if (!state) fail('Usage: rule add <file> [--into <name>] | rule promote|demote|retire <id>');
       const id = args[0] || fail('Name the rule.');
       const { rules } = await loadRules();
       const r = rules.find((x) => x.id === id) || fail(`No rule ${id}`);
@@ -746,6 +780,7 @@ async function main() {
         if (f.length) fail(`${id} fails its own cases; fix them before promoting:\n${JSON.stringify(f, null, 2)}`);
       }
       say(`${id}: ${r.state} -> ${state} (saved in ${saveRuleState(id, state)})`);
+      if (state === 'enforce') sayOverlaps([id], (await loadRules()).rules);
       return;
     }
 
@@ -787,6 +822,7 @@ async function main() {
       writeFileSync(out, JSON.stringify(list.map((r) => ({ ...r, state: g.state, ported: g.id, stateChanged: today })), null, 2) + '\n');
       say(`\nadded ${list.length} rules (${g.state}) to rules/${basename(out)}`);
       say(`${g.id}: ${g.state} -> retired (saved in ${saveRuleState(g.id, 'retired')}). To undo: ${CLI} rule promote ${g.id}, and remove rules/${basename(out)}`);
+      sayOverlaps(list.map((r) => r.id), (await loadRules()).rules);
       return;
     }
 
@@ -869,6 +905,10 @@ async function main() {
         // Listed, not failed: a rule already installed keeps working until the review narrows it.
         for (const m of r.state === 'retired' ? [] : lint(r)) { linted++; say(`LINT  ${r.id}: ${m.message}`); }
       }
+      // Listed like a lint finding, and never failed: `apply` undoes a patch that raises the failing count.
+      const pairs = overlaps(rules);
+      for (const o of pairs) say(`OVERLAP  ${describeOverlap(o)} e.g. ${caseText(o.example)}`);
+      if (pairs.length) say(`${pairs.length} overlapping pairs above: they don't fail this run; the review narrows, merges or retires one rule of each.`);
       if (linted) say(`${linted} lint findings above: they don't fail this run; rule add refuses the regex ones in a new rule.`);
       say(`${rules.length} rules, ${bad} failing`);
       process.exit(bad ? 1 : 0);
@@ -1220,6 +1260,17 @@ function report(n, { rules, errors }) {
     }
     for (const d of disputed.slice(0, 3)) p(`  disputed: ${d.text}`);
     if (r.state === 'shadow') for (const e of ev.slice(-3)) p(`  hit: ${callText(e)}`);
+  }
+
+  const pairs = overlaps(rules, { events });
+  if (pairs.length) {
+    p();
+    p('## Overlapping rules');
+    p('Pairs of live rules that act on the same call, shadow rules counted as if enforced. "Same shape": a fire case of one fires the other too. Settle each pair in this run (step 6).');
+    for (const o of pairs) {
+      p(`- ${describeOverlap(o)}`);
+      p(`  e.g. ${caseText(o.example)}`);
+    }
   }
 
   // A refusal costs a turn every time, and a rule that refuses the same shape all week isn't teaching:
