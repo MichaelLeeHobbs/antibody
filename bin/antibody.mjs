@@ -848,8 +848,8 @@ async function main() {
       const r = rules.find((x) => x.id === id) || fail(`No rule ${id}`);
       if (!state) {
         const log = readEvents({ since: days(7) });
-        const rate = refusalRate(log, id, dismissedBy(notesByTarget(log)));
-        if (!rate.refusals) fail(`${id} refused nothing in the last 7 days that the log can count, so there is no rate to compare later ones with.`);
+        const rate = refusalRate(log, id, { rules, dismissed: dismissedBy(notesByTarget(log)) });
+        if (rate.refusals < REFUSED_OFTEN.refusals) fail(`${id}: ${counted(rate.refusals, 'refusal')} in the last 7 days that still stand, counted from the first session start in the log. It takes ${REFUSED_OFTEN.refusals} to give a rate later ones can be compared with.`);
         try {
           updateUserConfig((c) => { c.noSource = { ...(isObject(c.noSource) ? c.noSource : {}), [id]: { on: new Date().toISOString().slice(0, 10), ...rate } }; });
         } catch (e) {
@@ -1393,7 +1393,7 @@ function report(n, { rules, errors }) {
   if (refused.length) {
     p();
     p('## Refused often');
-    p(`Rules that refused ${REFUSED_OFTEN.refusals} or more times in ${REFUSED_OFTEN.sessions} or more sessions. Step 6 says what to try for each, in order. A row that says nothing teaches it has been through that and needs nothing more.`);
+    p(`Rules that refused ${REFUSED_OFTEN.refusals} or more times in ${REFUSED_OFTEN.sessions} or more sessions, leaving out refusals today's rules wouldn't make. Step 6 says what to try for each, in order. A row that says nothing teaches it has been through that: at most, judge the hint that was added for it.`);
     for (const x of refused) {
       const then = x.was && `${refusedPer100(x.was)} on ${x.was.on}`;
       p(`- ${x.r.id} [${x.r.state} ${x.r.action}] ${x.events.length} refusals in ${counted(x.sessions, 'session')}, ${counted(x.agents, 'agent')}, ${counted(x.projects, 'project')}${x.now.agents ? `; ${refusedPer100(x.now)}` : ''}${x.quiet ? ` (${then}); nothing teaches it` : ''}`);
