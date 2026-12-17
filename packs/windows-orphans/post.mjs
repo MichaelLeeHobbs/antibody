@@ -34,7 +34,8 @@ export default function afterStop(input) {
   const ps = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
   const procs = parseProcesses(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12000, windowsHide: true }));
   const alive = new Set(procs.map((p) => p.ProcessId));
-  const ports = listeningPorts(execFileSync('netstat', ['-ano', '-p', 'TCP'], { encoding: 'utf8', timeout: 5000, windowsHide: true }));
+  // No `-p TCP`: it leaves out IPv6, where a server on `localhost` often listens.
+  const ports = listeningPorts(execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000, windowsHide: true }));
   const orphans = procs.filter((p) => /^node(\.exe)?$/i.test(p.Name) && ports.has(p.ProcessId) && !alive.has(p.ParentProcessId));
   if (!orphans.length) return null;
   const list = orphans.map((p) => `  pid ${p.ProcessId}, port ${[...new Set(ports.get(p.ProcessId))].join('/')}: ${(p.CommandLine || '').slice(0, 160)}`).join('\n');
