@@ -373,6 +373,11 @@ test('the pre-call matcher covers Grep, Glob, Agent, Task and MCP tools, and lea
   for (const t of ['Read', 'TodoWrite', 'TaskCreate', 'BashOutput', 'WebFetch']) assert.ok(!re.test(t), t);
 });
 
+test('the pre-call guard waits out a 30-second machine stall instead of letting the call through unchecked (#140)', () => {
+  const [{ hooks: [{ timeout }] }] = JSON.parse(readFileSync(join(ROOT, 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse;
+  assert.ok(timeout >= 60, `PreToolUse timeout is ${timeout} s`);
+});
+
 test('a rule on Grep\'s input denies that path in the main session and in a subagent, passes another, and logs only the field it names', () => {
   const h = tempHome();
   cli(h.env, 'init');
