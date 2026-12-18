@@ -2,7 +2,7 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
-## Unreleased
+## 0.12.1 (2026-12-18)
 
 - **A machine stall of up to a minute delays a call instead of skipping its check** ([#140](https://github.com/MichaelLeeHobbs/antibody/issues/140)). Claude Code runs a call without its PreToolUse check when the hook takes longer than its timeout, which was 10 seconds. When the whole machine stalls (many sessions and workers at once), starting the hook alone can take longer than that. On one install, 17 checks were skipped in 5 days, after 10 to 30 seconds. On a quiet machine the hook answers in about 0.2 seconds. The timeout is now 60 seconds, Claude Code's default, so a stall makes the call wait for its check instead of running without one. By hand: nothing.
 
