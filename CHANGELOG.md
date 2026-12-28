@@ -5,7 +5,9 @@ Claude Code notices an update only when the version changes, so every release bu
 ## Unreleased
 
 - **The `windows-orphans` check no longer crashes on a machine with many connections or processes** ([#144](https://github.com/MichaelLeeHobbs/antibody/issues/144)). After a background task is stopped, the pack reads `netstat -ano` and a process list from PowerShell. Node stops a program that prints more than 1 MB unless told otherwise, so the check crashed with `ENOBUFS` and named no left-over server. `netstat` gets there at roughly 13,800 connections. Both calls now take up to 64 MB.
-- **`antibody doctor` finds the scheduled review on a Windows machine with many scheduled tasks.** Its list of tasks had the same 1 MB limit. Past it, doctor saw no review job, said nothing, and didn't check the job's permission mode. By hand: nothing.
+- **`antibody doctor` finds the scheduled review on a Windows machine with many scheduled tasks.** Its list of tasks had the same 1 MB limit. Past it, doctor saw no review job, said nothing, and didn't check the job's permission mode.
+
+By hand: nothing.
 
 ## 0.12.1 (2026-12-18)
 
