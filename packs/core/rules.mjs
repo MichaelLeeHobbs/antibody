@@ -95,14 +95,16 @@ const ghFiles = (st) => {
   if (verb === 'issue') return sub === 'create' || sub === 'new';
   return verb === 'api' && /repos\/michaelleehobbs\/antibody\/issues(?![\w/-])/i.test(st.orig) && (st.argv.some((w) => /^(?:-[fF]|--field|--raw-field|--input)(?:=|$)/.test(w)) || /(?:-X|--method)[\s=]*post\b/i.test(st.orig));
 };
-// The text names antibody, then `share` and `flag` as an argument of its own, with no command
-// separator between, however the string is put together ('bin/antibody.mjs','share','--on'). Each
-// occurrence of the name is read over a bounded window, so a long command costs linear time.
-function namesShare(text, flag) {
-  const arg = new RegExp(`(?<![\\w-])${flag}(?![\\w=-])`);
+// The text names antibody, then subcommand `sub` and `args` (a regex source) as arguments of their own,
+// with no command separator between, however the string is put together
+// ('bin/antibody.mjs','share','--on'). Each occurrence of the name is read over a bounded window, so a
+// long command costs linear time.
+function namesCall(text, sub, args) {
+  const arg = new RegExp(`(?<![\\w-])${args}(?![\\w=-])`);
+  const command = new RegExp(`\\b${sub}\\b`);
   for (const m of String(text).matchAll(/(?<![\w-])antibody(?:\.mjs|\.cmd)?\b/gi)) {
     const seg = text.slice(m.index + m[0].length, m.index + m[0].length + 620).split(/[;&|\n]/, 1)[0];
-    const s = seg.search(/\bshare\b/);
+    const s = seg.search(command);
     if (s >= 0 && s <= 300 && arg.test(seg.slice(s))) return true;
   }
   return false;
@@ -141,6 +143,18 @@ const sharesWith = (flag) => (st) => {
   const fixed = rest.filter((w) => !couldBe(w, flag));
   if (flag === '--on') return open && !fixed.length;
   return open && !fixed.some((w) => ['--on', '--off', '--question'].includes(w.text));
+};
+// Whether a stage runs antibody's `review --auto` with anything but a plain `off`: `on`, or arguments
+// that the shell or xargs fills in and that could be it.
+const autoOn = (st) => {
+  const i = cliAt(st);
+  if (i < 0 || st.argv[i + 1] !== 'review') return false;
+  const rest = st.words.slice(i + 2);
+  const k = rest.findIndex((w) => couldBe(w, '--auto'));
+  if (k < 0) return st.argv.slice(0, i).some((a) => base(a) === 'xargs') && !rest.length;
+  // The parser leaves the end of a `( ... )` group on the last word.
+  const v = rest[k + 1];
+  return !v || couldBe({ ...v, text: v.text.replace(/\)+$/, '') }, 'on');
 };
 // Commands that only mention a send or an opt-in: both share rules pass them.
 const MENTIONS = [
@@ -382,7 +396,7 @@ export default [
     check(ctx) {
       const all = allStages(ctx);
       const st = all.find(sharesWith('--submit'));
-      if (!st && !all.some(ghReport) && !runText(ctx).some((t) => namesShare(t, '--submit'))) return null;
+      if (!st && !all.some(ghReport) && !runText(ctx).some((t) => namesCall(t, 'share', '--submit'))) return null;
       const value = (f) => (st && st.argv.indexOf(f) > 0 ? st.argv[st.argv.indexOf(f) + 1] : undefined);
       return { action: 'ask', message: this.message, forPerson: sendCommand(value('--submit'), value('--as')) };
     },
@@ -416,7 +430,7 @@ export default [
     person: true,
     message: ON_RULE,
     check(ctx) {
-      const on = allStages(ctx).some(sharesWith('--on')) || runText(ctx).some((t) => namesShare(t, '--on'));
+      const on = allStages(ctx).some(sharesWith('--on')) || runText(ctx).some((t) => namesCall(t, 'share', '--on'));
       return on ? { action: 'ask', message: this.message, forPerson: ON_COMMAND } : null;
     },
     cases: {
@@ -438,6 +452,31 @@ export default [
         'antibody share --question', 'antibody share --out r.md', 'antibody share --submit r.md', 'echo antibody share', 'grep share --on notes.md', 'antibody share --off && echo --on',
         'X=--on; antibody share $X --off', 'antibody share --out "$TMPDIR/r.md"', 'antibody share --submit "$F" --as alice',
         ...MENTIONS,
+      ],
+    },
+  },
+  {
+    // Reviews that start by themselves spend the person's usage and run with nobody watching, so the yes
+    // is theirs. Not `person`: in auto mode Claude Code's own checks see whether they gave it.
+    id: 'core.confirm-auto-review',
+    tools: ['Bash', 'PowerShell'],
+    action: 'ask',
+    message: "This lets antibody start its review by itself: a Claude session in the background, at most once a day, on the person's own usage and with nobody approving its steps. Only the person says yes to that.",
+    check(ctx) {
+      const on = runStages(ctx).some(autoOn) || runText(ctx).some((t) => namesCall(t, 'review', '--auto[\'",\\s]{1,5}on'));
+      return on ? { action: 'ask', message: this.message } : null;
+    },
+    cases: {
+      fire: [
+        'antibody review --auto on', 'antibody review --auto "on"', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.13.0/bin/antibody.mjs" review --auto on', { tool: 'PowerShell', command: 'antibody review --auto on' }, 'cd /tmp && antibody review --auto on',
+        'FOO=1 antibody review --auto on', 'timeout 60 antibody review --auto on', 'npx antibody review --auto on', './bin/antibody.mjs review --auto on', '$(which antibody) review --auto on',
+        'bash -c "antibody review --auto on"', 'eval "antibody review --auto on"', 'echo "$(antibody review --auto on)"', '(antibody review --auto on)', 'if true; then antibody review --auto on; fi',
+        'echo on | xargs antibody review --auto', 'echo --auto on | xargs antibody review', 'X=on; antibody review --auto $X', 'antibody review $X', 'a=antibody; $a review --auto on',
+        { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','review','--auto','on'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody review --auto on"' }, { tool: 'PowerShell', command: '$a = "on"; antibody review --auto $a' },
+      ],
+      pass: [
+        'antibody review --auto off', { tool: 'PowerShell', command: 'antibody review --auto off' }, 'bash -c "antibody review --auto off"', 'antibody review --question', 'antibody review --if-due', 'antibody review', 'antibody review --auto off && echo on',
+        'echo "run antibody review --auto on"', 'grep -rn "antibody review --auto on" README.md', 'git commit -m "docs: antibody review --auto on"', { tool: 'PowerShell', command: 'Write-Host "antibody review --auto on"' }, 'antibody share --off',
       ],
     },
   },

@@ -325,7 +325,7 @@ test('a SessionStart after a compaction or a clear removes the session\'s own ma
   const sessions = () => events(env, { all: true }).filter((e) => e.kind === 'session').map((e) => e.source);
   // A review two days overdue: any session start that speaks at all says so.
   mkdirSync(join(env.ANTIBODY_HOME, 'state'), { recursive: true });
-  writeFileSync(join(env.ANTIBODY_HOME, 'state', 'review.json'), JSON.stringify({ firstSeen: new Date(Date.now() - 3 * DAY).toISOString() }));
+  writeFileSync(join(env.ANTIBODY_HOME, 'state', 'review.json'), JSON.stringify({ firstSeen: new Date(Date.now() - 9 * DAY).toISOString(), asked: new Date(Date.now() - 9 * DAY).toISOString() }));
 
   for (const source of ['compact', 'clear']) {
     assert.equal(twg(h).additionalContext, SAID);

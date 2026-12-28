@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // Imported before the try that records a crash: recording needs it (and lib/events.mjs), so a
 // release that can't import either can't record anything. The CLI imports both and fails loudly.
-import { PLUGIN_ROOT, config, ensureDir, inside, lastReview, learnedText, paths } from '../lib/config.mjs';
+import { PLUGIN_ROOT, config, ensureDir, inside, learnedText, paths } from '../lib/config.mjs';
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
@@ -204,7 +204,7 @@ const [
   { findMatches, listIssues, readIssue, withLimit },
   { dialectFor, stages },
   { MISSING, suggest },
-  { checkEnabled, due, mayTell, notice, whatsNew },
+  { checkEnabled, due, notice, whatsNew },
 ] = modules;
 
 // A call's id: the hook's tool_use_id, or a hash of what was called.
@@ -681,27 +681,20 @@ function stop(input) {
   out({ decision: 'block', reason: tell(input, 'stop', reason, { events: open.map((e) => e.id) }) });
 }
 
-// The review is meant to run daily. Two days without one (counted from the first session if there has
-// never been one) gets a reminder, in the first few new sessions of each day.
+// The CLI in a process of its own that outlives this hook, so nothing it does holds up the session.
 const DAY = 864e5;
-async function reviewNotice(now = Date.now()) {
-  if (config().reviewReminder === false || !existsSync(paths().events)) return null;
-  const f = stateFile('review.json');
-  const s = readJson(f) || {};
-  s.firstSeen = s.firstSeen || new Date(now).toISOString();
-  const last = lastReview();
-  const since = last ? Date.parse(last) : Date.parse(s.firstSeen);
-  let msg = null;
-  if (now - since >= 2 * DAY && (await import('../lib/due.mjs')).overdue() && mayTell(s, now)) {
-    msg = `antibody's review last ran ${last || 'never'}, so recent failures haven't been turned into fixes yet. Run /antibody:review, or schedule it daily (antibody schedule prints how).`;
-  }
-  writeFileSync(f, JSON.stringify(s));
-  return msg;
-}
+const background = (args, opts) => spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), ...args], { detached: true, stdio: 'ignore', windowsHide: true, ...opts }).on('error', () => {}).unref();
+
+// What ties a process to the session it was started in. The review is a session of its own: with
+// CLAUDECODE set `review --if-due` refuses to start one. Everything else stays, the login and the
+// proxy settings among it.
+const SESSION_ENV = /^(?:CLAUDECODE|CLAUDE_(?:PID|PROJECT_DIR|ENV_FILE)|CLAUDE_CODE_(?:ENTRYPOINT|SSE_PORT|CHILD_\w+|SESSION_\w+|MESSAGING_\w+))$/i;
+
+// Started from the data folder: a process that sits in the session's folder keeps Windows from deleting it.
+const startReview = () => background(['review', '--if-due'], { cwd: paths().home, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !SESSION_ENV.test(k))) });
 
 // Tell the person what's new since an update they haven't confirmed, about a newer release, and about
-// a review that's overdue. The update check itself
-// runs in its own process, at most once a day, so a slow network never holds up the session; what it
+// reviews. The update check itself runs in its own process, at most once a day, so a slow network never holds up the session; what it
 // finds shows at the next start.
 async function sessionStart(input) {
   // After a compaction or a clear, Claude Code loads CLAUDE.md again but not what a hook said earlier,
@@ -718,17 +711,25 @@ async function sessionStart(input) {
   const quiet = config().unattended;
   const parts = quiet ? [] : [['whats-new', whatsNew()]];
   if (checkEnabled()) {
-    if (due()) spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'update-check', '--quiet'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    if (due()) background(['update-check', '--quiet']);
     if (!quiet) parts.push(['update', notice()]);
   }
-  if (!quiet) parts.push(['review', await reviewNotice()]);
-  // Field reports: the one opt-in question, then the weekly ask for those who said yes. Both are
-  // decided before this start is logged, from a session's own start only: not a resume, never in a
-  // subagent, and never in the data folder, where the scheduled review runs and nobody reads them.
-  // A failure here costs the notice, never the others.
+  // The rest is for a session's own start: never in a subagent, and never in the data folder, where the
+  // review itself runs and nobody reads a notice.
   const setUp = existsSync(paths().home);
-  const review = typeof input.cwd === 'string' && inside(input.cwd, paths().home);
-  if (!quiet && setUp && input.source === 'startup' && !input.agent_id && !review && isRealTraffic(input)) {
+  const own = setUp && !input.agent_id && isRealTraffic(input) && !(typeof input.cwd === 'string' && inside(input.cwd, paths().home));
+  if (own && config().autoReview === true) startReview();
+  // Reviews, then field reports: the one opt-in question and the weekly ask for those who said yes. All
+  // are decided before this start is logged, and not at a resume. A failure here costs the notice,
+  // never the others.
+  if (!quiet && own && input.source === 'startup') {
+    try {
+      const { reviewNotice } = await import('../lib/due.mjs');
+      const about = reviewNotice();
+      if (about) parts.push(about);
+    } catch (e) {
+      await crashed(e);
+    }
     try {
       const { question, weeklyAsk } = await import('../lib/share.mjs');
       parts.push(['share-question', question()], ['share-ask', weeklyAsk()]);
@@ -745,10 +746,12 @@ async function sessionStart(input) {
   const text = shown.map(([, t]) => t).join('\n');
   if (!text) return;
   const has = (what) => shown.some(([w]) => w === what);
+  const questions = [has('review-question') && 'the question about the review', has('share-question') && 'the field report question'].filter(Boolean).join(' and ');
   const how = [
-    has('share-question') ? 'Pass the field report question on word for word at the end of your first reply, and anything else in one line.' : 'Pass it on in one line at the end of your first reply.',
+    questions ? `Pass ${questions} on word for word at the end of your first reply, and anything else in one line.` : 'Pass it on in one line at the end of your first reply.',
     'Run the update, the review or `antibody whats-new --seen` only when the person asks; --seen only after they say the step is done.',
   ];
+  if (has('review-question')) how.push((await import('../lib/due.mjs')).REVIEW_QUESTION_HOW);
   if (has('share-question') || has('share-ask')) {
     const { ASK_HOW, QUESTION_HOW } = await import('../lib/share.mjs');
     if (has('share-question')) how.push(QUESTION_HOW);

@@ -19,7 +19,7 @@ import { REFUSED_OFTEN, refusalRate, refusedOften } from '../lib/refused.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { REVIEW_COMMAND, canWrite, cronPath, ifDueCommand, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
-import { claimReview, overdue, readRun, reviewDue, runReview } from '../lib/due.mjs';
+import { claimReview, failingReviews, overdue, readRun, reviewDue, reviewQuestion, runReview, setAutoReview } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
@@ -158,6 +158,10 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         went wrong since, or it is a week old; otherwise exit at
                                         once without starting Claude. For cron, a boot script or
                                         the end of a job, not for a Claude session
+  review --auto on|off                  whether a session start may do that by itself, in the
+                                        background; only the person says on
+  review --question                     ask that once (setup does); prints nothing when it was
+                                        asked before or reviews already run
 
 Data folder: ${paths().home}`;
 
@@ -507,13 +511,19 @@ async function main() {
       const last = lastReview();
       const late = !last || Date.now() - Date.parse(last) >= 2 * 864e5;
       if (late && !overdue()) ok(last ? `the review last ran ${last}, with nothing new since` : 'no review has run, and nothing needs one yet');
-      else if (late) say(`note  the review last ran ${last || 'never'}; it's meant to run daily: ${CLI} schedule`);
+      else if (late) say(`note  the review last ran ${last || 'never'}; it's meant to run daily${config().autoReview ? ', and the next session starts it when it is due' : `: ${CLI} review --auto on, or ${CLI} schedule`}`);
       else ok(`the review last ran ${last}`);
       // A WARN doesn't fail doctor: the review runs doctor first and stops on a failure, and a review
       // run by hand works even while the scheduled one is broken.
       const warn = (s) => say(`WARN  ${s}`);
       const tried = readRun();
-      if (tried?.ok === false) warn(`the last review --if-due started (${String(tried.started).slice(0, 10)}) ended without writing its file, so it doesn't count; it's tried again a day after it started`);
+      const { autoReview } = config();
+      const missed = failingReviews();
+      if (autoReview === true) ok(`antibody runs the review by itself: a session start opens it in the background when one is due (off: ${CLI} review --auto off)`);
+      else if (autoReview === false) say(`note  antibody doesn't run the review by itself (you said no); it runs when you start or schedule it (on: ${CLI} review --auto on)`);
+      else say(`note  whether antibody may run the review by itself isn't answered, which counts as no: ${CLI} review --auto on or off`);
+      if (missed) warn(`the last ${missed} reviews antibody started ended without writing one, so it isn't learning. The likely cause is the claude CLI's own login: run claude -p "hi" in a terminal to check, and sign in there with /login`);
+      else if (tried?.ok === false) warn(`the last review --if-due started (${String(tried.started).slice(0, 10)}) ended without writing its file, so it doesn't count; it's tried again a day after it started`);
       if (protectedData(p.home)) {
         const jobs = process.env.ANTIBODY_SCHEDULE_JOBS ? JSON.parse(process.env.ANTIBODY_SCHEDULE_JOBS) : registeredReviews();
         for (const job of jobs) {
@@ -1158,7 +1168,27 @@ async function main() {
     }
 
     case 'review': {
-      if (!flag('--if-due') || args.length) fail(`Usage: ${CLI} review --if-due\nTo review now whether it is due or not, run /antibody:review in Claude.`);
+      if (args[0] === '--auto' || args[0] === '--question') {
+        const [form, answer] = args;
+        if (args.length > (form === '--auto' ? 2 : 1) || (form === '--auto' && !['on', 'off'].includes(answer))) fail(`Usage: ${CLI} review --auto on|off, or review --question`);
+        // Before setup it creates nothing: a data folder is what tells the hook antibody is set up.
+        if (!existsSync(paths().home)) fail(NOT_SET_UP);
+        try {
+          if (form === '--question') {
+            const q = reviewQuestion();
+            if (q) say(q);
+            return;
+          }
+          setAutoReview(answer === 'on');
+        } catch (e) {
+          fail(`Nothing changed: ${e.message}`);
+        }
+        say(answer === 'on'
+          ? `The review now runs by itself: a new session starts it in the background, at most once a day and only when there is something to review. It uses the claude CLI's own login, so check that \`claude -p "hi"\` works in a terminal. If you scheduled the review yourself, you can remove that. Off again: ${CLI} review --auto off`
+          : 'antibody won\'t start the review by itself or remind you about it. /antibody:review still runs one, and so does a schedule of your own.');
+        return;
+      }
+      if (!flag('--if-due') || args.length) fail(`Usage: ${CLI} review --if-due, --auto on|off or --question\nTo review now whether it is due or not, run /antibody:review in Claude.`);
       if (!existsSync(paths().home)) fail(`No data folder; run: ${CLI} init`);
       // The allow entry for `antibody` would otherwise let any session start another Claude unasked.
       if (process.env.CLAUDECODE) {
@@ -1185,7 +1215,8 @@ async function main() {
       // The desktop app's own scheduled task runs under the app's login. A task the OS starts runs the
       // `claude` CLI, which keeps a login of its own; when that has expired the run fails with
       // "OAuth session expired" in a window that closes before anyone reads it.
-      say('Best: a scheduled task in the Claude desktop app (Code tab, Scheduled, New task):');
+      say(`Simplest: ${CLI} review --auto on, and a session start runs the review when one is due. To schedule it yourself instead:\n`);
+      say('A scheduled task in the Claude desktop app (Code tab, Scheduled, New task):');
       say(`  prompt "/antibody:review", Daily, folder ${home}, permission mode Auto.`);
       say('It runs under the app\'s own login while the app is open (a run missed while it was closed catches up when it starts).\n');
       say(`Without the app, let the OS run: ${run}`);

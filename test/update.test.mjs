@@ -110,27 +110,33 @@ test('session start names a newer release in three sessions a day, and stays qui
   h.done();
 });
 
-test('session start reminds about an overdue review, in three sessions a day', () => {
+test('session start reminds about an overdue review, in one session a week', () => {
   const h = tempHome();
   const home = h.env.ANTIBODY_HOME;
   const env = { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' };
-  // Caught up on what's new and asked about field reports, so only the review reminder can speak.
+  // Caught up on what's new and asked both questions, so only the review reminder can speak.
   writeState(h, { seenVersion: VERSION });
   writeFileSync(join(home, 'state', 'share.json'), JSON.stringify({ question: new Date().toISOString() }));
   writeFileSync(join(home, 'events.jsonl'), '');
   assert.equal(start(env), null, 'a fresh install gets two days');
   const ago = (d) => new Date(Date.now() - d * 864e5).toISOString();
-  writeFileSync(join(home, 'state', 'review.json'), JSON.stringify({ firstSeen: ago(3) }));
-  assert.match(start(env).systemMessage, /review last ran never/);
-  assert.match(start(env).hookSpecificOutput.additionalContext, /review last ran never/);
-  assert.ok(start(env));
-  assert.equal(start(env), null, 'told three times today');
+  writeFileSync(join(home, 'state', 'review.json'), JSON.stringify({ firstSeen: ago(9), asked: ago(9) }));
+  const first = start(env);
+  assert.match(first.systemMessage, /review last ran never/);
+  assert.match(first.hookSpecificOutput.additionalContext, /review last ran never/);
+  assert.equal(start(env), null, 'one session');
+  const state = join(home, 'state', 'review.json');
+  const toldAgo = (d) => writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, 'utf8')), toldAt: ago(d) }));
+  toldAgo(6.9);
+  assert.equal(start(env), null, 'not again within the week');
+  toldAgo(7.1);
+  assert.match(start(env).systemMessage, /review last ran never/, 'a week later');
   mkdirSync(join(home, 'reviews'), { recursive: true });
   writeFileSync(join(home, 'reviews', `${ago(5).slice(0, 10)}.md`), 'x');
-  writeFileSync(join(home, 'state', 'review.json'), JSON.stringify({ firstSeen: ago(30) }));
+  writeFileSync(join(home, 'state', 'review.json'), JSON.stringify({ firstSeen: ago(30), asked: ago(30) }));
   assert.match(start(env).systemMessage, new RegExp(`review last ran ${ago(5).slice(0, 10)}`));
   writeFileSync(join(home, 'reviews', `${new Date().toISOString().slice(0, 10)}.md`), 'x');
-  writeFileSync(join(home, 'state', 'review.json'), JSON.stringify({ firstSeen: ago(30) }));
+  writeFileSync(join(home, 'state', 'review.json'), JSON.stringify({ firstSeen: ago(30), asked: ago(30) }));
   assert.equal(start(env), null, 'reviewed today');
   writeFileSync(join(home, 'config.json'), JSON.stringify({ reviewReminder: false }));
   rmSync(join(home, 'reviews'), { recursive: true });
@@ -390,7 +396,7 @@ test('friction counts the weekly ask\'s characters once, out of the one said eve
   const r = reports({ share: true, state: { question: daysAgo(30), asked: daysAgo(8) } });
   r.log(...week);
   mkdirSync(join(r.env.ANTIBODY_HOME, 'reviews'), { recursive: true });
-  writeFileSync(join(r.env.ANTIBODY_HOME, 'state', 'review.json'), JSON.stringify({ firstSeen: daysAgo(3) }));
+  writeFileSync(join(r.env.ANTIBODY_HOME, 'state', 'review.json'), JSON.stringify({ firstSeen: daysAgo(9), asked: daysAgo(9) }));
   const res = begin(r.env);
   const out = res.systemMessage;
   assert.ok(out.includes(WEEKLY_ASK) && /review last ran never/.test(out), 'the ask goes out in the same message as the other notices');

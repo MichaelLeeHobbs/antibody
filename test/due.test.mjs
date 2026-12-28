@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { CLI, HOOK, cli, tempHome } from './helpers.mjs';
-import { reviewDue } from '../lib/due.mjs';
+import { pathToFileURL } from 'node:url';
+import { CLI, HOOK, cli, pre, tempHome } from './helpers.mjs';
+import { REVIEW_QUESTION, reviewDue } from '../lib/due.mjs';
 import { cronPath, ifDueCommand, modeOf, parseCrontab, parseLaunchd } from '../lib/schedule.mjs';
 
 const HOUR = 36e5;
@@ -20,7 +21,7 @@ const reviewed = (home, ms) => {
 };
 
 // A set-up install whose `claude` logs its arguments and folder, then writes a review file or not.
-function machine({ writes = true, exit = 0 } = {}) {
+function machine({ writes = true, exit = 0, slow = 0 } = {}) {
   const h = tempHome();
   const bin = join(h.dir, 'path');
   mkdirSync(bin);
@@ -28,7 +29,8 @@ function machine({ writes = true, exit = 0 } = {}) {
   writeFileSync(join(bin, 'claude.mjs'), `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 let stdin = '';
 try { stdin = readFileSync(0, 'utf8'); } catch {}
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), stdin }) + '\\n');
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), stdin, session: Object.keys(process.env).filter((k) => /^CLAUDE(CODE|_CODE_(SESSION|CHILD|MESSAGING))/.test(k)), token: process.env.CLAUDE_CODE_OAUTH_TOKEN }) + '\\n');
+await new Promise((r) => setTimeout(r, ${slow}));
 if (${writes}) writeFileSync('reviews/' + new Date().toISOString().slice(0, 10) + '.md', 'done');
 process.exit(${exit});
 `);
@@ -236,8 +238,8 @@ test('the cron line sets PATH, for its own job, only when node or claude is outs
   assert.equal(cronPath(path, at('/opt/node/bin/node', '/home/u/.local/bin/claude')), 'PATH="/opt/node/bin:/home/u/.local/bin:$PATH"; export PATH; ');
 });
 
-function start(env) {
-  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd: '/repo' }), env, encoding: 'utf8' });
+function start(env, extra = {}) {
+  const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd: '/repo', ...extra }), env, encoding: 'utf8' });
   assert.equal(r.status, 0, r.stderr);
   return r.stdout;
 }
@@ -260,10 +262,10 @@ test('unattended: no notice goes into a session, doctor reports each, and turnin
   assert.deepEqual(state(), before, 'nothing is marked as told');
   assert.match(readFileSync(join(m.home, 'events.jsonl'), 'utf8'), /"kind":"session"/, 'the start is still logged');
   const doctor = cli(env, 'doctor').out;
-  for (const said of [/isn't confirmed yet/, /99\.0\.0 is out/, /review last ran never; it's meant/, /"unattended" is on/, /field report isn't answered/]) assert.match(doctor, said);
+  for (const said of [/isn't confirmed yet/, /99\.0\.0 is out/, /review last ran never; it's meant/, /"unattended" is on/, /field report isn't answered/, /run the review by itself isn't answered/]) assert.match(doctor, said);
   writeFileSync(join(m.home, 'config.json'), JSON.stringify({ ...config, unattended: false }));
   const told = start(env);
-  for (const said of [/has a step for you/, /99\.0\.0 is out/, /review last ran never/, /field report/]) assert.match(told, said);
+  for (const said of [/has a step for you/, /99\.0\.0 is out/, /review --auto on/, /field report/]) assert.match(told, said);
   m.done();
 });
 
@@ -279,7 +281,11 @@ test('days without a review are fine only where --if-due runs and nothing new wa
   m.reviewed(4 * DAY);
   writeFileSync(join(m.home, 'state', 'update.json'), JSON.stringify({ seenVersion: '99.0.0' }));
   writeFileSync(join(m.home, 'state', 'share.json'), JSON.stringify({ question: ago(0) }));
-  const reminded = () => /review last ran/.test(start(m.env));
+  // Each start as if the last reminder was over a week ago.
+  const reminded = () => {
+    writeFileSync(join(m.home, 'state', 'review.json'), JSON.stringify({ firstSeen: ago(30 * DAY), asked: ago(30 * DAY), toldAt: ago(8 * DAY) }));
+    return /review last ran/.test(start(m.env));
+  };
   m.events({ kind: 'failure', ts: ago(5 * DAY) });
   assert.ok(reminded(), 'an install with a daily schedule');
   assert.match(cli(m.env, 'doctor').out, /it's meant to run daily/);
@@ -293,5 +299,197 @@ test('days without a review are fine only where --if-due runs and nothing new wa
   const doctor = cli(m.env, 'doctor').out;
   assert.match(doctor, /it's meant to run daily/);
   assert.match(doctor, /WARN  the last review --if-due started \(.*\) ended without writing its file/);
+  m.done();
+});
+
+// Reviews that start by themselves (`review --auto`).
+
+const until = async (done, what) => {
+  for (let i = 0; i < 200; i++) {
+    if (done()) return;
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  assert.fail(`never happened: ${what}`);
+};
+const patch = (file, change) => writeFileSync(file, JSON.stringify({ ...(existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {}), ...change }));
+// An install past its first days, with every other notice answered.
+function settled(opts) {
+  const m = machine(opts);
+  patch(join(m.home, 'state', 'share.json'), { question: ago(30 * DAY) });
+  patch(join(m.home, 'state', 'review.json'), { firstSeen: ago(30 * DAY) });
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  return Object.assign(m, {
+    notices: (change) => patch(join(m.home, 'state', 'review.json'), change),
+    says: (extra) => { const o = start(m.env, extra); return o ? JSON.parse(o).systemMessage : ''; },
+  });
+}
+
+// The hook with a stand-in for spawn: what it starts is listed, and never runs.
+function spied(m) {
+  const spy = join(m.dir, 'spy.mjs');
+  const log = join(m.dir, 'spawned.log');
+  writeFileSync(spy, `import cp from 'node:child_process';
+import { appendFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+cp.spawn = (bin, args) => { appendFileSync(${JSON.stringify(log)}, args.slice(1).join(' ') + '\\n'); const p = { on: () => p, unref: () => p }; return p; };
+syncBuiltinESMExports();
+`);
+  return {
+    env: { ...m.env, NODE_OPTIONS: `--import ${pathToFileURL(spy).href}` },
+    spawned: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
+  };
+}
+
+test('after a yes, a session start opens a due review in the background, as a session of its own', async () => {
+  const m = settled({ slow: 1500 });
+  assert.equal(cli(m.env, 'review', '--auto', 'on').code, 0);
+  const file = join(m.home, 'reviews', `${ago(0).slice(0, 10)}.md`);
+  const env = { ...m.env, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 's1', CLAUDE_CODE_CHILD_SESSION: '1', CLAUDE_CODE_MESSAGING_TOKEN: 'x', CLAUDE_CODE_OAUTH_TOKEN: 'mine' };
+  assert.equal(start(env), '', 'nothing is said about it');
+  assert.ok(!existsSync(file), 'the session did not wait for it');
+  start(env);
+  await until(() => existsSync(file), 'the review file');
+  const [run, ...more] = m.runs();
+  assert.deepEqual(more, [], 'one review for two session starts');
+  assert.deepEqual(run.args, ['-p', '/antibody:review', '--permission-mode', 'auto']);
+  assert.deepEqual(run.session, [], 'nothing ties it to the session that started it');
+  assert.equal(run.token, 'mine', 'the login stays');
+  await until(() => JSON.parse(readFileSync(join(m.home, 'state', 'review-run.json'), 'utf8')).ok, 'the end of the run');
+  m.done();
+});
+
+test('no review starts without a yes, from a subagent, from the review itself, after a compaction, or with no data folder', () => {
+  const m = settled();
+  const { env, spawned } = spied(m);
+  const set = (autoReview) => writeFileSync(join(m.home, 'config.json'), JSON.stringify({ autoReview }));
+  start(env);
+  for (const not of [false, 'yes']) { set(not); start(env); }
+  set(true);
+  start(env, { agent_id: 'a1' });
+  for (const cwd of [m.home, join(m.home, 'reviews')]) start(env, { cwd });
+  for (const source of ['compact', 'clear']) start(env, { source });
+  start(env, { session_id: '' });
+  start({ ...env, ANTIBODY_HOME: join(m.dir, 'none') });
+  assert.deepEqual(spawned(), []);
+  start(env);
+  assert.deepEqual(spawned(), ['review --if-due'], 'the same install does start one');
+  writeFileSync(join(m.home, 'config.json'), JSON.stringify({ autoReview: true, unattended: true }));
+  start(env);
+  assert.equal(spawned().length, 2, 'a machine nobody sits at too');
+  m.done();
+});
+
+test('the question comes once, to an install with no review in two days, and an answer ends the reminders', () => {
+  const m = settled();
+  const first = JSON.parse(start(m.env));
+  assert.equal(first.systemMessage, REVIEW_QUESTION);
+  assert.match(REVIEW_QUESTION, /Yes: `antibody review --auto on`\. No: `antibody review --auto off`\./);
+  assert.match(first.hookSpecificOutput.additionalContext, /question about the review on word for word[\s\S]*Never answer it for them/);
+  assert.equal(m.says(), '');
+  m.notices({ toldAt: ago(6 * DAY) });
+  assert.equal(m.says(), '', 'no answer: nothing for a week');
+  m.notices({ toldAt: ago(8 * DAY) });
+  const later = m.says();
+  assert.match(later, /review last ran never/);
+  assert.doesNotMatch(later, /Yes: /, 'a reminder, not the question again');
+  assert.equal(m.says(), '');
+  for (const answer of ['off', 'on']) {
+    assert.equal(cli(m.env, 'review', '--auto', answer).code, 0);
+    m.ran({ started: ago(0) });
+    m.notices({ asked: undefined, toldAt: ago(30 * DAY) });
+    assert.equal(m.says(), '', answer);
+  }
+  m.done();
+});
+
+test('the question is not for someone whose reviews run, a new install, a subagent, or the review itself', () => {
+  const m = settled();
+  m.reviewed(1.5 * DAY);
+  assert.equal(m.says(), '', 'a review in the last two days');
+  assert.equal(cli(m.env, 'review', '--question').out, '', 'nor from setup');
+  rmSync(join(m.home, 'reviews'), { recursive: true });
+  mkdirSync(join(m.home, 'reviews'));
+  m.events({ kind: 'failure', ts: ago(3 * DAY), session_id: 'r', cwd: m.home });
+  m.ran({});
+  assert.equal(m.says(), '', 'their own --if-due job finds nothing to do');
+  rmSync(join(m.home, 'state', 'review-run.json'));
+  m.notices({ firstSeen: ago(DAY) });
+  assert.equal(m.says(), '', 'installed yesterday');
+  m.notices({ firstSeen: ago(3 * DAY) });
+  for (const extra of [{ agent_id: 'a1' }, { cwd: m.home }, { source: 'resume' }]) assert.equal(m.says(extra), '');
+  writeFileSync(join(m.home, 'state', 'review.json'), '{ half');
+  assert.equal(m.says(), '', 'a state file that can\'t be read might say it was asked');
+  m.done();
+});
+
+test('setup asks at once, and then no session start does', () => {
+  const m = machine();
+  patch(join(m.home, 'state', 'share.json'), { question: ago(DAY) });
+  assert.equal(cli(m.env, 'review', '--question').out.trim(), REVIEW_QUESTION);
+  assert.equal(cli(m.env, 'review', '--question').out, '');
+  patch(join(m.home, 'state', 'review.json'), { firstSeen: ago(3 * DAY) });
+  assert.equal(start(m.env), '');
+  m.done();
+});
+
+test('two reviews in a row that wrote nothing are told at once and then weekly, until one works', () => {
+  const m = settled({ writes: false, exit: 1 });
+  cli(m.env, 'review', '--auto', 'on');
+  const attempt = () => {
+    m.ifDue();
+    const f = join(m.home, 'state', 'review-run.json');
+    const run = JSON.parse(readFileSync(f, 'utf8'));
+    patch(f, { started: ago(DAY), finished: run.finished && ago(DAY) });
+  };
+  const { env } = spied(m);
+  const says = () => { const o = start(env); return o ? JSON.parse(o).systemMessage : ''; };
+  attempt();
+  assert.equal(says(), '', 'one failure is not a pattern');
+  assert.doesNotMatch(cli(m.env, 'doctor').out, /reviews antibody started/);
+  attempt();
+  assert.match(says(), /reviews aren't running: the last 2 it started[\s\S]*login[\s\S]*\n  claude -p "hi"\n/);
+  assert.equal(says(), '', 'not every session');
+  assert.match(cli(m.env, 'doctor').out, /WARN  the last 2 reviews antibody started ended without writing one/);
+  m.notices({ failingToldAt: ago(6 * DAY) });
+  assert.equal(says(), '');
+  m.notices({ failingToldAt: ago(8 * DAY) });
+  assert.match(says(), /the last 2 it started/, 'a week later');
+  m.reviewed(0);
+  assert.equal(says(), '', 'a review by hand is a review');
+  m.done();
+});
+
+test('an attempt the machine cut short counts as failed, and one that worked starts the count again', () => {
+  const misses = (m) => JSON.parse(readFileSync(join(m.home, 'state', 'review-run.json'), 'utf8')).misses;
+  for (const [writes, want] of [[false, 2], [true, 0]]) {
+    const m = settled({ writes });
+    m.ran({ started: ago(2 * DAY) });
+    m.ifDue();
+    assert.equal(misses(m), want);
+    m.done();
+  }
+});
+
+test('review --auto takes on or off, doctor names each state, and a session cannot say yes on its own', () => {
+  const m = settled();
+  const config = () => JSON.parse(readFileSync(join(m.home, 'config.json'), 'utf8'));
+  const { packs } = config();
+  assert.match(cli(m.env, 'doctor').out, /note  whether antibody may run the review by itself isn't answered, which counts as no/);
+  for (const bad of [['--auto'], ['--auto', 'yes'], ['--auto', 'on', 'x'], ['--question', 'x']]) assert.equal(cli(m.env, 'review', ...bad).code, 1, bad.join(' '));
+  assert.equal(config().autoReview, undefined);
+  assert.equal(cli(m.env, 'review', '--auto', 'on').code, 0);
+  assert.deepEqual(config(), { packs, owner: '', autoReview: true });
+  assert.match(cli(m.env, 'doctor').out, /ok    antibody runs the review by itself/);
+  assert.equal(cli(m.env, 'review', '--auto', 'off').code, 0);
+  assert.equal(config().autoReview, false);
+  assert.match(cli(m.env, 'doctor').out, /note  antibody doesn't run the review by itself \(you said no\)/);
+  const none = { ...m.env, ANTIBODY_HOME: join(m.dir, 'none') };
+  assert.equal(cli(none, 'review', '--auto', 'on').code, 1);
+  assert.ok(!existsSync(none.ANTIBODY_HOME), 'nothing is created before setup');
+  const decision = (command, permission_mode) => pre(m, 'Bash', { command }, { permission_mode })?.permissionDecision;
+  assert.equal(decision('antibody review --auto on', 'default'), 'ask');
+  assert.equal(decision('antibody review --auto on', 'auto'), undefined, "left to Claude Code's own checks");
+  assert.equal(decision('antibody review --auto on', 'bypassPermissions'), 'deny');
+  assert.equal(decision('antibody review --auto off', 'bypassPermissions'), undefined);
   m.done();
 });

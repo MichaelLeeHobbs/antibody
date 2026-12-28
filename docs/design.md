@@ -191,6 +191,18 @@ A release can need a step by hand, and that notice shows at every session start 
 - **An install begins at the version that logs its first event.** `append()` writes it to `state/update.json` before it creates the log, so it holds for a person who never ran setup. A log that `rotate` is moving aside at that moment is not a new install.
 - **An older install is dated by its log.** One with a log and no recorded version gets the newest release from before the day of its oldest event, rotated files included. A release of that same day may have come after the install, and an extra notice costs less than a missed step, so it is told about that one.
 
+## A review that runs by itself
+
+Without a review antibody only logs. Scheduling one by hand was the largest step asked of a person, and an install where nobody took it got a reminder in three sessions a day and learned nothing.
+
+- **A session start is the clock.** It is the one moment antibody is sure to run on a machine where Claude is used. With `autoReview: true` the hook starts `review --if-due` as a detached process and leaves, so the session pays for one process start. Everything about when a review is due, and that only one caller wins, is `claimReview()`'s.
+- **The review is a session of its own.** The hook takes out the environment variables that tie a process to the session it was started in: `CLAUDECODE`, which `review --if-due` refuses on, and the session's id, entry point and message channel. The login and proxy settings stay. It is started from the data folder, since a process that sits in a project's folder keeps Windows from deleting it.
+- **It can't start itself.** The review's own session start is told by its folder, the data folder, as elsewhere. No subagent, compaction or clear starts one, and neither does an install with no data folder.
+- **The yes is the person's.** The review spends their usage and nobody approves its steps. `autoReview` is not in `DEFAULTS`: absent is "never answered", which acts as no but may be asked about once. `core.confirm-auto-review` asks on every shape of `review --auto on`. It is not a `person: true` rule: nothing leaves the machine under the person's name, and in auto mode Claude Code's own checks see whether they gave the yes.
+- **Who is asked.** Setup asks at once. A session start asks only when there has been no review for two days, and not in an install's first two days, so someone who schedules the review is not asked. An install whose own `--if-due` job finds nothing waiting is not asked either.
+- **Failure is told, a single one isn't.** `state/review-run.json` counts the attempts in a row that ended with no review written (`misses`). An attempt with no end recorded counts when the next one starts, and a review written by any other road clears it. One miss can be a usage limit or a laptop closed; two in a row are told in the first session after, then weekly. The likely cause is named because it is the one the person can't see: the `claude` command has a login of its own.
+- **One reminder a week, in one session.** That can be a session nobody watches. It is accepted: the question was asked once already, and a reminder in three sessions a day was the largest thing antibody asked of people.
+
 ## A machine nobody sits at
 
 A server that runs headless jobs and is off in between breaks two assumptions: that a daily clock time comes round while it is on, and that somebody reads what a session passes on (#143).
@@ -241,6 +253,6 @@ The report shows the note rate by category (failures, failures with a recovery, 
 | Any session | nothing in antibody's state except `note` (and issue files) |
 | The review (unattended) | issues, data rules and their states, `learned.md`, its review file, and through `apply` and `doctor --move-helpers` (tested, rolled back on failure) local guards and the helpers in the data folder's `bin/` |
 | Nobody (a repo fix for the owner) | scripts outside the data folder: `~/.claude/bin`, other plugins, hooks, projects |
-| A person | packs (by release), settings, permissions, `~/.claude/CLAUDE.md`, sending a field report, and turning on the weekly ask to send one |
+| A person | packs (by release), settings, permissions, `~/.claude/CLAUDE.md`, letting the review run by itself, sending a field report, and turning on the weekly ask to send one |
 
 `core` rules enforce the bottom row for `CLAUDE.md` patches against shell writes too, since permission deny rules cover only the file tools. Settings and permissions are Claude Code's to guard; the opt-in `protect-settings` pack adds an ask for anyone who wants antibody in front of them as well. In auto mode an ask steps aside for Claude Code's own permission checks, except an ask rule with `person: true`, which is refused there (see "Field reports").
