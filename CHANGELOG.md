@@ -2,6 +2,13 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
+## Unreleased
+
+- **antibody fits a machine nobody sits at, such as a server that runs headless jobs and is off in between** ([#143](https://github.com/MichaelLeeHobbs/antibody/issues/143)).
+  - **`antibody review --if-due` starts the review only when one is due:** the last one is a day old and something went wrong since, or it is a week old. Otherwise it exits at once without starting Claude. Run it at the end of a job, at boot or from cron. A review that fails is tried again a day later.
+  - **`antibody schedule` prints an hourly cron line with it for Linux and macOS.** The old line ran at 09:00 only, so a machine that was off then never reviewed. It also printed no `PATH`, which cron needs to find a `claude` installed under your home folder. A line you already have keeps working.
+  - **`"unattended": true` in `config.json` keeps session-start notices out of sessions,** where they ended up in a job's output. `antibody init --unattended` sets it, and `antibody doctor` still reports everything. By hand: nothing.
+
 ## 0.12.1 (2026-12-18)
 
 - **A machine stall of up to a minute delays a call instead of skipping its check** ([#140](https://github.com/MichaelLeeHobbs/antibody/issues/140)). Claude Code runs a call without its PreToolUse check when the hook takes longer than its timeout, which was 10 seconds. When the whole machine stalls (many sessions and workers at once), starting the hook alone can take longer than that. On one install, 17 checks were skipped in 5 days, after 10 to 30 seconds. On a quiet machine the hook answers in about 0.2 seconds. The timeout is now 60 seconds, Claude Code's default, so a stall makes the call wait for its check instead of running without one. By hand: nothing.

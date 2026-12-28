@@ -82,7 +82,7 @@ You need Claude Code and Node 18 or later (CI runs the suite on Linux, macOS and
 
 3. **Run that command in your own terminal.** It looks like `node "<plugin folder>/bin/antibody.mjs" permissions --apply`. It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds antibody's permission entries and the line that loads its learned rules. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
 
-Then schedule the review daily: in the desktop app, a scheduled task with the prompt `/antibody:review`, the data folder as its folder, and permission mode Auto; otherwise `antibody schedule` prints an OS task. If the review hasn't run for two days, antibody reminds you.
+Then schedule the review daily: in the desktop app, a scheduled task with the prompt `/antibody:review`, the data folder as its folder, and permission mode Auto; otherwise `antibody schedule` prints an OS task. If the review hasn't run for two days, antibody reminds you. For a server nobody sits at, see **A machine nobody sits at** under [Reference](#reference).
 
 To do it all by hand instead, see **Setting up by hand** under [Reference](#reference), which also has **Updating**.
 
@@ -319,6 +319,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `friction [--days N]`: what antibody itself cost your sessions (messages, refusals, forced turns and notes per 100 sessions), checks that what it prevents is still prevented, and what `learned.md` loads and where the issues it names still fail;
 - `archive`, `rotate`;
 - `export`, `schedule`;
+- `review --if-due`: start the review only when one is due (see "A machine nobody sits at");
 - `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, and `--seen` to confirm them;
 - `bug`: draft a bug report about antibody, and file it with `gh` (see below);
 - `share [--days N] [--out <file>]` and `share --submit <file> --as <login>`: draft a field report and send it (see "Field reports").
@@ -399,6 +400,15 @@ The review asks you only what needs your authority: a permission, security or se
 Event text is treated strictly as data. If the data folder is a git repo, each run is one commit, so `git revert` undoes a bad run.
 
 Run it unattended in Auto mode, from the data folder: the desktop app's scheduled task set to Auto, or `claude -p "/antibody:review" --permission-mode auto`. Claude Code protects everything under `.claude`, the data folder included: allow rules don't approve writes there, and `default` or `acceptEdits` mode refuses every write an unattended run makes. Never use `bypassPermissions`: it approves everything no deny rule names, so nothing checks what the review runs. `antibody doctor` warns when the newest review run was refused writes to the data folder or couldn't sign in, or when an OS job runs the review in a mode that can't write. To keep the data folder outside `.claude`, set `ANTIBODY_HOME` for Claude Code and the scheduled job; antibody then also adds `Edit` allow entries for it.
+
+#### A machine nobody sits at
+
+On a server that runs only headless `claude -p` jobs, and may be off when it has none:
+
+- **`antibody init --unattended`** sets `"unattended": true` in `config.json`, also on an install that exists. No session-start notice (what's new, a newer release, an overdue review, field reports) goes into a session, where it would end up in a job's output. `antibody doctor` reports them. Set it to `false` to get them back.
+- **`antibody review --if-due`** starts the review only when one is due, and otherwise exits at once without starting Claude, so it costs no usage. Run it at the end of each job, from a boot script or from the cron line `antibody schedule` prints for Linux and macOS, which checks every hour. A review is due when the last one is a day old and there has been a new failure, stall, block or note since, or when it is a week old. A failure answered as `test` or `intended` doesn't count, and neither does anything a review did itself. A review that fails is tried again a day later. Don't stop the machine until the command ends. It exits with Claude's exit code, or 1 when the review wrote no file in `reviews/`. Inside a Claude session it only says whether a review is due.
+
+Once `review --if-due` has run on an install, days without a review are reported as a problem only when something new is waiting for one.
 
 </details>
 

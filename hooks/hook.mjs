@@ -684,7 +684,7 @@ function stop(input) {
 // The review is meant to run daily. Two days without one (counted from the first session if there has
 // never been one) gets a reminder, in the first few new sessions of each day.
 const DAY = 864e5;
-function reviewNotice(now = Date.now()) {
+async function reviewNotice(now = Date.now()) {
   if (config().reviewReminder === false || !existsSync(paths().events)) return null;
   const f = stateFile('review.json');
   const s = readJson(f) || {};
@@ -692,7 +692,7 @@ function reviewNotice(now = Date.now()) {
   const last = lastReview();
   const since = last ? Date.parse(last) : Date.parse(s.firstSeen);
   let msg = null;
-  if (now - since >= 2 * DAY && mayTell(s, now)) {
+  if (now - since >= 2 * DAY && (await import('../lib/due.mjs')).overdue() && mayTell(s, now)) {
     msg = `antibody's review last ran ${last || 'never'}, so recent failures haven't been turned into fixes yet. Run /antibody:review, or schedule it daily (antibody schedule prints how).`;
   }
   writeFileSync(f, JSON.stringify(s));
@@ -713,19 +713,22 @@ async function sessionStart(input) {
   }
   // Each notice is a part, named, so `antibody friction` can count a part's characters out of the one
   // `said` event that carries them all.
-  const parts = [['whats-new', whatsNew()]];
+  // On an unattended machine none is asked for: asking counts as telling. The update check still runs,
+  // for doctor.
+  const quiet = config().unattended;
+  const parts = quiet ? [] : [['whats-new', whatsNew()]];
   if (checkEnabled()) {
     if (due()) spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'update-check', '--quiet'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    parts.push(['update', notice()]);
+    if (!quiet) parts.push(['update', notice()]);
   }
-  parts.push(['review', reviewNotice()]);
+  if (!quiet) parts.push(['review', await reviewNotice()]);
   // Field reports: the one opt-in question, then the weekly ask for those who said yes. Both are
   // decided before this start is logged, from a session's own start only: not a resume, never in a
   // subagent, and never in the data folder, where the scheduled review runs and nobody reads them.
   // A failure here costs the notice, never the others.
   const setUp = existsSync(paths().home);
   const review = typeof input.cwd === 'string' && inside(input.cwd, paths().home);
-  if (setUp && input.source === 'startup' && !input.agent_id && !review && isRealTraffic(input)) {
+  if (!quiet && setUp && input.source === 'startup' && !input.agent_id && !review && isRealTraffic(input)) {
     try {
       const { question, weeklyAsk } = await import('../lib/share.mjs');
       parts.push(['share-question', question()], ['share-ask', weeklyAsk()]);
