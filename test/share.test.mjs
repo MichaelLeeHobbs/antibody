@@ -7,6 +7,7 @@ import { ROOT, addRule, call, cli, hook, tempHome } from './helpers.mjs';
 import { compile, vet } from '../lib/rules.mjs';
 import { DEFAULTS } from '../lib/config.mjs';
 import { scrub } from '../lib/events.mjs';
+import { takeStaleLock } from '../lib/lock.mjs';
 import * as share from '../lib/share.mjs';
 
 const { BODY_LIMIT, CHANGED, CHECK_LEAD, HEADINGS, LEFT_OUT, NEEDS_AS, NOT_DRAFT, NUMBERS_LEAD, PERSON_DENY, SPAN_OPEN, SUBMIT_RULE, THANKS, WRONG_AS, looksPrivate, parseDraft, sendCommand, spansClosed } = share;
@@ -860,9 +861,9 @@ test('a stale lock is taken over only if it is still the stale one', () => {
   mkdirSync(h.dir, { recursive: true });
   const f = join(h.dir, 'share.lock');
   writeFileSync(f, '123 2026-01-01T00:00:00.000Z');
-  assert.equal(share.takeStaleLock(f, '999 2025-01-01T00:00:00.000Z'), false, 'another process took it over and holds it now');
+  assert.equal(takeStaleLock(f, '999 2025-01-01T00:00:00.000Z'), false, 'another process took it over and holds it now');
   assert.equal(readFileSync(f, 'utf8'), '123 2026-01-01T00:00:00.000Z', 'and its lock is put back');
-  assert.equal(share.takeStaleLock(f, '123 2026-01-01T00:00:00.000Z'), true);
+  assert.equal(takeStaleLock(f, '123 2026-01-01T00:00:00.000Z'), true);
   assert.equal(existsSync(f), false);
   assert.deepEqual(readdirSync(h.dir).filter((n) => n.startsWith('share.lock')), [], 'nothing left over');
   h.done();

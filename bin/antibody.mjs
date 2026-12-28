@@ -17,8 +17,9 @@ import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { REFUSED_OFTEN, refusalRate, refusedOften } from '../lib/refused.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
-import { canWrite, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
+import { REVIEW_COMMAND, canWrite, cronPath, ifDueCommand, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
+import { claimReview, overdue, readRun, reviewDue, runReview } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
@@ -51,7 +52,11 @@ const days = (n) => new Date(Date.now() - n * 864e5);
 
 const HELP = `antibody: learn from Claude's own tool failures and stop them recurring.
 
-  init [--packs a,b] [--owner <name>]   create the data folder and print the settings to add
+  init [--packs a,b] [--owner <name>] [--unattended]
+                                        create the data folder and print the settings to add;
+                                        --unattended (for a machine nobody sits at, also on an
+                                        install that exists) keeps session-start notices out
+                                        of sessions, and doctor still reports them
   permissions [--apply] [--file <path>] show the permission entries settings.json is missing, and
                                         the learned.md line if CLAUDE.md lacks it; --apply adds
                                         them (backs each file up first). Run it yourself: a
@@ -149,6 +154,10 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   rotate [--keep-days N]                move events older than N days (default 90) to a dated file
   export <rule id...>                   print rules as a shareable pack, without local details
   schedule                              how to run the review on a schedule on this OS
+  review --if-due                       start the review if the last one is a day old and something
+                                        went wrong since, or it is a week old; otherwise exit at
+                                        once without starting Claude. For cron, a boot script or
+                                        the end of a job, not for a Claude session
 
 Data folder: ${paths().home}`;
 
@@ -354,7 +363,9 @@ async function main() {
       for (const d of [p.home, p.issues, p.rules, p.guards, p.reviews, p.state]) ensureDir(d);
       const packs = (opt('--packs') || (process.platform === 'win32' ? 'git-bash-windows,windows-orphans' : '')).split(',').map((s) => s.trim()).filter(Boolean);
       const owner = opt('--owner') || '';
+      const quiet = flag('--unattended');
       if (!existsSync(p.config)) writeFileSync(p.config, JSON.stringify({ packs, owner }, null, 2) + '\n');
+      if (quiet) try { updateUserConfig((c) => { c.unattended = true; }); } catch (e) { fail(e.message); }
       if (!existsSync(p.learned)) writeFileSync(p.learned, '# Learned rules (maintained by antibody\'s review)\n\nShort rules learned from repeat failures. The review keeps this file under 3 KB.\n');
       // A new install has no old releases to catch up on.
       if (!readState().seenVersion) markSeen(seenVersion());
@@ -363,6 +374,7 @@ async function main() {
       // Short on purpose: the result, then the one step that is the person's. `permissions` lists the
       // entries for anyone who wants to see them or add them by hand.
       say(`Data folder ready: ${p.home} (packs: ${config().packs.join(', ')})`);
+      if (quiet) say(`Unattended: sessions get no notices from antibody; to see them: ${CLI} doctor`);
       say('');
       say('One step left. Run this in your own terminal (PowerShell, cmd or bash), not in Claude:');
       say('');
@@ -493,11 +505,15 @@ async function main() {
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
       if (pluginDisabled()) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
       const last = lastReview();
-      if (!last || Date.now() - Date.parse(last) >= 2 * 864e5) say(`note  the review last ran ${last || 'never'}; it's meant to run daily: ${CLI} schedule`);
+      const late = !last || Date.now() - Date.parse(last) >= 2 * 864e5;
+      if (late && !overdue()) ok(last ? `the review last ran ${last}, with nothing new since` : 'no review has run, and nothing needs one yet');
+      else if (late) say(`note  the review last ran ${last || 'never'}; it's meant to run daily: ${CLI} schedule`);
       else ok(`the review last ran ${last}`);
       // A WARN doesn't fail doctor: the review runs doctor first and stops on a failure, and a review
       // run by hand works even while the scheduled one is broken.
       const warn = (s) => say(`WARN  ${s}`);
+      const tried = readRun();
+      if (tried?.ok === false) warn(`the last review --if-due started (${String(tried.started).slice(0, 10)}) ended without writing its file, so it doesn't count; it's tried again a day after it started`);
       if (protectedData(p.home)) {
         const jobs = process.env.ANTIBODY_SCHEDULE_JOBS ? JSON.parse(process.env.ANTIBODY_SCHEDULE_JOBS) : registeredReviews();
         for (const job of jobs) {
@@ -535,6 +551,12 @@ async function main() {
       else ok(`antibody ${have}${u.checkedAt ? `, latest as of ${u.checkedAt.slice(0, 10)}${u.error ? ` (last check failed: ${u.error})` : ''}` : ''}`);
       const todo = changes(seenVersion(), have).filter((c) => c.byHand);
       if (todo.length) say(`note  a step by hand from ${todo.map((c) => c.version).join(', ')} isn't confirmed yet; to see it: ${CLI} whats-new`);
+      if (config().unattended) {
+        const { share } = config();
+        say(`note  "unattended" is on in config.json: sessions get no session-start notices, so this is where they show`);
+        if (share === undefined) say(`note  whether antibody may ask weekly for a field report isn't answered, which counts as no: ${CLI} share --on or --off`);
+        else if (share === true) say('note  field reports are on, but no session asks for one here; /antibody:share drafts one');
+      }
       const local = readManifest(PLUGIN_ROOT);
       const v = verifyFiles(PLUGIN_ROOT, local);
       if (!v) say(`note  no release file manifest (${MANIFEST}), so the plugin's files can't be checked; normal in a development copy`);
@@ -1135,11 +1157,27 @@ async function main() {
       return;
     }
 
+    case 'review': {
+      if (!flag('--if-due') || args.length) fail(`Usage: ${CLI} review --if-due\nTo review now whether it is due or not, run /antibody:review in Claude.`);
+      if (!existsSync(paths().home)) fail(`No data folder; run: ${CLI} init`);
+      // The allow entry for `antibody` would otherwise let any session start another Claude unasked.
+      if (process.env.CLAUDECODE) {
+        const { due, why } = reviewDue();
+        say(due ? `A review is due: ${why}.` : `No review due: ${why}.`);
+        if (due) fail('Not started from inside a Claude session. Run /antibody:review here instead.');
+        return;
+      }
+      const { due, why, started } = claimReview();
+      if (!due) { say(`No review due: ${why}.`); return; }
+      say(`Starting the review: ${why}.`);
+      const { ok, status } = runReview(started);
+      if (!ok) say(`The review ended without writing its file in ${paths().reviews}, so it doesn't count as done; the next try is in a day. ${CLI} doctor may say why.`);
+      process.exit(status || (ok ? 0 : 1));
+    }
+
     case 'schedule': {
       const home = paths().home;
-      // acceptEdits can't write under .claude (see lib/schedule.mjs); auto is the one mode that can and
-      // still checks each action. bypassPermissions approves everything no deny rule names.
-      const run = 'claude -p "/antibody:review" --permission-mode auto';
+      const run = REVIEW_COMMAND;
       if (protectedData(home)) {
         say(`The review writes to ${home}, under .claude, which Claude Code protects: allow rules don't approve`);
         say('writes there, and in default or acceptEdits mode an unattended run has every write refused. It needs Auto mode.\n');
@@ -1160,10 +1198,17 @@ async function main() {
       // broke there. Single quotes take everything literally; a ' in the path doubles. -Force replaces a
       // job registered by an older antibody, which ran in acceptEdits mode.
       const ps = (s) => `'${s.replace(/'/g, "''")}'`;
-      const cron = `0 9 * * * cd "${home}" && ${run} >> "${home}/reviews/cron.log" 2>&1`;
+      const command = ifDueCommand();
+      const cron = [
+        `  0 * * * * ${cronPath()}${command} >> "${home}/reviews/cron.log" 2>&1`,
+        'It checks every hour and starts the review only when one is due: a day after the last if something went wrong',
+        'since, or after a week. Otherwise it exits without starting Claude, so it costs no usage.',
+        "If the machine is on only while it has work, also run it at the end of each job, before the machine goes off:",
+        `  ${command}`,
+      ].join('\n');
       if (process.platform === 'win32') say(`Windows (Task Scheduler, daily 09:00; paste into PowerShell; it replaces an older antibody-review task):\n  Register-ScheduledTask -Force -TaskName antibody-review -Trigger (New-ScheduledTaskTrigger -Daily -At 9am) -Settings (New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) -Action (New-ScheduledTaskAction -Execute cmd.exe -Argument ${ps(`/c ${run}`)} -WorkingDirectory ${ps(home)})\n  Try it now: Start-ScheduledTask antibody-review; then Get-ScheduledTaskInfo antibody-review shows LastTaskResult (0 is success).\n  Using the desktop app's task instead? Remove the OS one: Unregister-ScheduledTask antibody-review -Confirm:$false`);
-      else if (process.platform === 'darwin') say(`macOS: add a launchd agent, or cron (crontab -e; replace any older antibody line):\n  ${cron}`);
-      else say(`Linux (cron, daily 09:00; crontab -e; replace any older antibody line):\n  ${cron}`);
+      else if (process.platform === 'darwin') say(`macOS: add a launchd agent, or cron (crontab -e; replace any older antibody line):\n${cron}`);
+      else say(`Linux (cron; crontab -e; replace any older antibody line):\n${cron}`);
       say(`\nAfter the first run, ${CLI} doctor says whether the review was refused any writes or couldn't sign in.`);
       return;
     }

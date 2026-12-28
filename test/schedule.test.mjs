@@ -189,7 +189,7 @@ test('schedule recommends Auto mode everywhere and never acceptEdits', () => {
   assert.doesNotMatch(out, /acceptEdits(?! mode an unattended)/, 'acceptEdits named only as what fails');
   assert.match(out, /doctor says whether the review was refused any writes/);
   if (process.platform === 'win32') assert.match(out, /Register-ScheduledTask -Force /, 'replaces an older job');
-  else assert.match(out, /0 9 \* \* \* cd ".*" && claude -p "\/antibody:review" --permission-mode auto/);
+  else assert.match(out, /^  0 \* \* \* \* .*node ".*antibody\.mjs" review --if-due >> ".*cron\.log" 2>&1$/m);
   h.done();
 });
 

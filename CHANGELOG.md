@@ -4,6 +4,10 @@ Claude Code notices an update only when the version changes, so every release bu
 
 ## Unreleased
 
+- **antibody fits a machine nobody sits at, such as a server that runs headless jobs and is off in between** ([#143](https://github.com/MichaelLeeHobbs/antibody/issues/143)).
+  - **`antibody review --if-due` starts the review only when one is due:** the last one is a day old and something went wrong since, or it is a week old. Otherwise it exits at once without starting Claude. Run it at the end of a job, at boot or from cron. A review that fails is tried again a day later, and `antibody doctor` says so.
+  - **`antibody schedule` prints an hourly cron line with it for Linux and macOS.** The old line ran at 09:00 only, so a machine that was off then never reviewed. It also set no `PATH`, which cron needs to find a `claude` installed under your home folder; the new one sets it for that job only. A line you already have keeps working.
+  - **`"unattended": true` in `config.json` keeps session-start notices out of sessions,** where they ended up in a job's output. `antibody init --unattended` sets it, and `antibody doctor` still reports everything.
 - **The `windows-orphans` check no longer crashes on a machine with many connections or processes** ([#144](https://github.com/MichaelLeeHobbs/antibody/issues/144)). After a background task is stopped, the pack reads `netstat -ano` and a process list from PowerShell. Node stops a program that prints more than 1 MB unless told otherwise, so the check crashed with `ENOBUFS` and named no left-over server. `netstat` gets there at roughly 13,800 connections. Both calls now take up to 64 MB.
 - **`antibody doctor` finds the scheduled review on a Windows machine with many scheduled tasks.** Its list of tasks had the same 1 MB limit. Past it, doctor saw no review job, said nothing, and didn't check the job's permission mode.
 
