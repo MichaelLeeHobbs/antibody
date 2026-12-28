@@ -184,6 +184,13 @@ The hook swallows every error and exits 0, so a crash never breaks a session. Th
 - **Never in the way.** It runs only after something has gone wrong, and nothing in it can throw. With a `state` folder that can't be written nothing is recorded, and that is accepted. A dry run (`ANTIBODY_DRY_RUN`) records nothing, like every other event. Recording needs `lib/config.mjs` and `lib/events.mjs`, so a release that can't import either can't record; the CLI imports both, so `antibody doctor` then fails outright. The same holds while reading `config.json` throws, since every logged event is redacted with its `redact` patterns.
 - **Bookkeeping.** `error` is not a failure of the person's work, so the review's report and the failure counts leave it out, and it doesn't move the point from which `friction` counts what antibody said. `antibody doctor` warns about the last 7 calendar days, today included, counted in UTC as the markers are (how many distinct crashes on how many days, and the newest one's name, message and frame, with its event id; the line says it is a bug in antibody and that `/antibody:bug` reports it, since the review quotes a WARN to the person first) and still passes; `antibody friction` prints the same count for its window. The hook says nothing to the model about a crash.
 
+## What's new after an update
+
+A release can need a step by hand, and that notice shows at every session start until the person confirms it. So it matters where "since" begins for someone who never confirmed anything.
+
+- **An install begins at the version that logs its first event.** `append()` writes it to `state/update.json` before it creates the log, so it holds for a person who never ran setup. A log that `rotate` is moving aside at that moment is not a new install.
+- **An older install is dated by its log.** One with a log and no recorded version gets the newest release from before the day of its oldest event, rotated files included. A release of that same day may have come after the install, and an extra notice costs less than a missed step, so it is told about that one.
+
 ## A machine nobody sits at
 
 A server that runs headless jobs and is off in between breaks two assumptions: that a daily clock time comes round while it is on, and that somebody reads what a session passes on (#143).

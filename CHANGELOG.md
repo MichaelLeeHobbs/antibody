@@ -10,6 +10,7 @@ Claude Code notices an update only when the version changes, so every release bu
   - **`"unattended": true` in `config.json` keeps session-start notices out of sessions,** where they ended up in a job's output. `antibody init --unattended` sets it, and `antibody doctor` still reports everything.
 - **The `windows-orphans` check no longer crashes on a machine with many connections or processes** ([#144](https://github.com/MichaelLeeHobbs/antibody/issues/144)). After a background task is stopped, the pack reads `netstat -ano` and a process list from PowerShell. Node stops a program that prints more than 1 MB unless told otherwise, so the check crashed with `ENOBUFS` and named no left-over server. `netstat` gets there at roughly 13,800 connections. Both calls now take up to 64 MB.
 - **`antibody doctor` finds the scheduled review on a Windows machine with many scheduled tasks.** Its list of tasks had the same 1 MB limit. Past it, doctor saw no review job, said nothing, and didn't check the job's permission mode.
+- **A new install is no longer told about releases it never had.** Someone who installed antibody and skipped `/antibody:setup` was told at every session start to do steps from releases older than their install. antibody now records the version it began with at its first event. An install from before that is dated by the oldest event in its log, and is still told about each release from that day on.
 
 By hand: nothing.
 

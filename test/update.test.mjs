@@ -218,6 +218,53 @@ test('what\'s new with nothing by hand shows once; a fresh install has nothing t
   h.done();
 });
 
+// An install nobody set up: no data folder, a failed call in its first session.
+const fail = (env, session = 's1') => hook(env, { hook_event_name: 'PostToolUseFailure', ...call('Bash', { command: 'othertool sync' }, { session_id: session }), error: 'Exit code 1\nothertool: no remote' });
+
+test('an install that was never set up hears only of releases that came after it', () => {
+  const h = tempHome();
+  const today = new Date().toISOString().slice(0, 10);
+  const log = (rest) => LOG.replace('## Unreleased', `${rest}## Unreleased`);
+  let env = fakePlugin(h, '0.7.0', LOG);
+  assert.equal(start(env), null, 'the first session');
+  fail(env);
+  assert.doesNotMatch(start(env)?.systemMessage ?? '', /step for you|was updated/, '0.6.0 came out before it was installed');
+  assert.doesNotMatch(cli(env, 'doctor').out, /step by hand/);
+  // Released on the very day of the install, but after it.
+  env = fakePlugin(h, '0.8.0', log(`## 0.8.0 (${today})\n\n- eight\n\nBy hand: run the eight.\n\n`));
+  for (let i = 0; i < 2; i++) assert.match(start(env).systemMessage, /^antibody is now 0\.8\.0 and has a step for you: run the eight\./);
+  h.done();
+});
+
+test('an older log with no confirmed version is dated by its oldest event, wherever that is', () => {
+  const event = (ts) => JSON.stringify({ id: 'e1', ts: `${ts}T12:00:00.000Z`, kind: 'note', text: '"ts":"2020-01-01"' }) + '\n';
+  const told = (files) => {
+    const h = tempHome();
+    const env = fakePlugin(h, '0.7.0', LOG);
+    mkdirSync(h.env.ANTIBODY_HOME, { recursive: true });
+    for (const [f, text] of Object.entries(files)) writeFileSync(join(h.env.ANTIBODY_HOME, f), text);
+    const steps = [1, 2].map(() => /has a step for you \(from 0\.6\.0\)/.test(start(env)?.systemMessage));
+    assert.equal(steps[0], steps[1], 'the second session hears what the first did');
+    h.done();
+    return steps[0];
+  };
+  assert.equal(told({ 'events.jsonl': event('2026-11-20') }), false, 'installed after 0.6.0');
+  assert.equal(told({ 'events.jsonl': event('2026-11-06') }), true, 'installed before it');
+  assert.equal(told({ 'events.jsonl': event('2026-11-10') }), true, 'the same day: it may have come after');
+  assert.equal(told({ 'events.jsonl': event('2026-12-05') + event('2026-11-06') }), true, 'an older line after a newer one');
+  assert.equal(told({ 'events.jsonl': event('2026-12-05'), 'events-2026-12-04.jsonl': event('2026-11-06') }), true, 'older lines rotated out');
+});
+
+test('a log that is only being rotated is not a new install', () => {
+  const h = tempHome();
+  const env = fakePlugin(h, '0.7.0', LOG);
+  mkdirSync(h.env.ANTIBODY_HOME, { recursive: true });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'events.jsonl.rotating-1'), JSON.stringify({ id: 'e1', ts: '2026-11-06T12:00:00.000Z', kind: 'note' }) + '\n');
+  fail(env);
+  assert.match(start(env).systemMessage, /has a step for you \(from 0\.6\.0\)/);
+  h.done();
+});
+
 test('schedule leads with the desktop app and prints a PowerShell-safe Windows command', () => {
   const h = tempHome();
   const out = cli({ ...h.env, ANTIBODY_HOME: join(h.dir, "it's here") }, 'schedule').out;

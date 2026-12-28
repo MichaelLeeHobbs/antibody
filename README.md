@@ -115,7 +115,7 @@ claude plugin update antibody@antibody
 
 Then start a new Claude session (or run `/reload-plugins`) so the new version loads. Your data folder, settings and learned rules carry over.
 
-If a release needs something from you, the next session start says what, and keeps saying it until you confirm. Once it's done, tell Claude (antibody asks you to approve that), or run the `whats-new --seen` command the notice prints. Every release is listed in [CHANGELOG.md](CHANGELOG.md); "By hand" there is that step.
+If a release needs something from you, the next session start says what, and keeps saying it until you confirm. Releases from before you installed antibody are never mentioned. Once it's done, tell Claude (antibody asks you to approve that), or run the `whats-new --seen` command the notice prints. Every release is listed in [CHANGELOG.md](CHANGELOG.md); "By hand" there is that step.
 
 <details>
 <summary>How the update check works</summary>
