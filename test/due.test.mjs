@@ -1,10 +1,10 @@
 // A machine nobody sits at (#143): `antibody review --if-due`, the schedule line that runs it, and "unattended".
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, utimesSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { HOOK, cli, tempHome } from './helpers.mjs';
+import { CLI, HOOK, cli, tempHome } from './helpers.mjs';
 import { reviewDue } from '../lib/due.mjs';
 import { cronPath, ifDueCommand, modeOf, parseCrontab, parseLaunchd } from '../lib/schedule.mjs';
 
@@ -25,8 +25,10 @@ function machine({ writes = true, exit = 0 } = {}) {
   const bin = join(h.dir, 'path');
   mkdirSync(bin);
   const log = join(h.dir, 'claude.log');
-  writeFileSync(join(bin, 'claude.mjs'), `import { appendFileSync, writeFileSync } from 'node:fs';
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd() }) + '\\n');
+  writeFileSync(join(bin, 'claude.mjs'), `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+let stdin = '';
+try { stdin = readFileSync(0, 'utf8'); } catch {}
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), stdin }) + '\\n');
 if (${writes}) writeFileSync('reviews/' + new Date().toISOString().slice(0, 10) + '.md', 'done');
 process.exit(${exit});
 `);
@@ -66,15 +68,82 @@ test('a due review starts once, in the data folder and in Auto mode, and the nex
   m.done();
 });
 
-test('what makes a review due', (t) => {
+test('of several checks at once, only one starts the review', async () => {
+  const m = machine();
+  // Enough to read that the checks overlap while deciding.
+  m.events(...Array.from({ length: 20000 }, () => ({ kind: 'failure', ts: ago(HOUR) })));
+  const codes = await Promise.all([1, 2, 3, 4].map(() => new Promise((done) => {
+    spawn(process.execPath, [CLI, 'review', '--if-due'], { env: m.env, stdio: 'ignore' }).on('close', done);
+  })));
+  assert.deepEqual(codes, [0, 0, 0, 0]);
+  assert.equal(m.runs().length, 1);
+  m.done();
+});
+
+test('a check starts nothing while another is deciding, and takes over from one that died', () => {
+  const m = machine();
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  const lock = join(m.home, 'state', 'review-run.lock');
+  writeFileSync(lock, `1 ${ago(0)}`);
+  assert.match(m.ifDue().out, /No review due: another check is deciding/);
+  assert.equal(m.runs().length, 0);
+  writeFileSync(lock, `1 ${ago(2 * 60000)}`);
+  assert.match(m.ifDue().out, /Starting the review/);
+  assert.equal(m.runs().length, 1);
+  assert.ok(!existsSync(lock));
+  m.done();
+});
+
+test("what is piped to the command stays out of the review's prompt", () => {
+  const m = machine();
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  const r = spawnSync(process.execPath, [CLI, 'review', '--if-due'], { env: m.env, input: 'the job\'s own input', encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(m.runs().map((x) => x.stdin), ['']);
+  m.done();
+});
+
+const keepHome = (t) => {
   const set = process.env.ANTIBODY_HOME;
   t.after(() => { if (set === undefined) delete process.env.ANTIBODY_HOME; else process.env.ANTIBODY_HOME = set; });
+};
+
+test('dates from a clock that ran ahead do not put the next review off', (t) => {
+  keepHome(t);
+  const h = tempHome();
+  const home = process.env.ANTIBODY_HOME = h.env.ANTIBODY_HOME;
+  mkdirSync(join(home, 'reviews'), { recursive: true });
+  mkdirSync(join(home, 'state'), { recursive: true });
+  logged(home, [{ kind: 'failure', ts: ago(HOUR) }]);
+  reviewed(home, -30 * DAY);
+  assert.equal(reviewDue().due, true, 'a review file dated ahead');
+  reviewed(home, 22 * HOUR);
+  assert.equal(reviewDue().due, false, 'the real one still counts');
+  reviewed(home, 25 * HOUR);
+  rmSync(join(home, 'reviews', `${ago(22 * HOUR).slice(0, 10)}.md`), { force: true });
+  reviewed(home, 25 * HOUR);
+  writeFileSync(join(home, 'state', 'review-run.json'), JSON.stringify({ started: ago(-30 * DAY), finished: ago(-30 * DAY), ok: true }));
+  assert.equal(reviewDue().due, true, 'a start recorded ahead');
+  h.done();
+});
+
+test('a review counts as done when an older file is dated ahead', () => {
+  const m = machine();
+  m.reviewed(-30 * DAY);
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  assert.equal(m.ifDue().code, 0);
+  assert.equal(JSON.parse(readFileSync(join(m.home, 'state', 'review-run.json'), 'utf8')).ok, true);
+  m.done();
+});
+
+test('what makes a review due', (t) => {
+  keepHome(t);
   const old = { kind: 'failure', ts: ago(20 * DAY) };
   const cases = [
-    ['a new failure, a day after the last review', 25 * HOUR, [{ kind: 'failure', ts: ago(HOUR) }], true],
+    ['a new failure, at the same hour a day later', 23.75 * HOUR, [{ kind: 'failure', ts: ago(HOUR) }], true],
     ['a new block', 25 * HOUR, [{ kind: 'block', ts: ago(HOUR) }], true],
     ['a new note', 25 * HOUR, [{ kind: 'note', type: 'fix', text: 'use -N', ts: ago(HOUR) }], true],
-    ['a new failure, less than a day after', 22 * HOUR, [{ kind: 'failure', ts: ago(HOUR) }], false],
+    ['a new failure, less than a day after', 23.25 * HOUR, [{ kind: 'failure', ts: ago(HOUR) }], false],
     ['only failures from before the last review', 3 * DAY, [old], false],
     ['only a normal session', 3 * DAY, [old, { kind: 'session', ts: ago(HOUR) }], false],
     ['a failing test the hook classed itself', 3 * DAY, [{ kind: 'failure', auto: 'test', ts: ago(HOUR) }], false],
@@ -160,11 +229,11 @@ test('the schedule command is recognized in a crontab and a launchd agent, and a
   assert.equal(modeOf(parseLaunchd('a.plist', plist)[0].command), 'auto');
 });
 
-test('cron gets a PATH line only when node or claude is outside /usr/bin and /bin', () => {
+test('the cron line sets PATH, for its own job, only when node or claude is outside /usr/bin and /bin', () => {
   const at = (...files) => (f) => files.includes(f.replace(/\\/g, '/'));
   const path = ['/home/u/.local/bin', '/opt/node/bin', '/usr/bin'].join(delimiter);
-  assert.equal(cronPath(path, at('/usr/bin/node', '/usr/bin/claude')), null);
-  assert.equal(cronPath(path, at('/opt/node/bin/node', '/home/u/.local/bin/claude')), 'PATH=/opt/node/bin:/home/u/.local/bin:/usr/bin:/bin');
+  assert.equal(cronPath(path, at('/usr/bin/node', '/usr/bin/claude')), '');
+  assert.equal(cronPath(path, at('/opt/node/bin/node', '/home/u/.local/bin/claude')), 'PATH="/opt/node/bin:/home/u/.local/bin:$PATH"; export PATH; ');
 });
 
 function start(env) {
@@ -221,6 +290,8 @@ test('days without a review are fine only where --if-due runs and nothing new wa
   m.events({ kind: 'failure', ts: ago(DAY) });
   m.ran({ started: ago(HOUR), finished: ago(HOUR), ok: false });
   assert.ok(reminded());
-  assert.match(cli(m.env, 'doctor').out, /it's meant to run daily/);
+  const doctor = cli(m.env, 'doctor').out;
+  assert.match(doctor, /it's meant to run daily/);
+  assert.match(doctor, /WARN  the last review --if-due started \(.*\) ended without writing its file/);
   m.done();
 });
