@@ -55,6 +55,7 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
   let now = START;
   const PATH = `${bin}${delimiter}${process.env.PATH}`;
   const env = () => {
+    now += 1000; // the clock stands still inside a process, so a reading never depends on its speed
     const e = { ...process.env, CLAUDE_CONFIG_DIR: claude, CLAUDE_PLUGIN_ROOT: root, ANTIBODY_SIM_NOW: String(now), NODE_OPTIONS: `--import ${pathToFileURL(join(HERE, 'clock.mjs')).href}`, ANTIBODY_UPDATE_URL: 'http://127.0.0.1:9/plugin.json', ANTIBODY_SCHEDULE_JOBS: '[]', SIM_LOGIN: person.login || 'ok' };
     for (const k of Object.keys(e)) if (/^path$/i.test(k) || ['ANTIBODY_HOME', 'CLAUDECODE', 'ANTIBODY_DRY_RUN', 'ANTIBODY_NO_UPDATE_CHECK', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'].includes(k)) delete e[k];
     e.PATH = PATH;
@@ -157,7 +158,10 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
   // Day 0. `setup` people type the setup command and do what it tells them.
   const probe = async () => {
     const s = await hook({ hook_event_name: 'SessionStart', session_id: 'first', source: 'startup' });
-    return { s, ready: events().some((e) => e.kind === 'session') };
+    // Its update check runs on by itself; the first call of that session then fails.
+    for (let i = 0; i < 100 && !existsSync(join(home, 'state', 'update.json')); i++) await wait(50);
+    await hook({ hook_event_name: 'PostToolUseFailure', session_id: 'first', tool_name: 'Bash', tool_use_id: 'first', tool_input: { command: 'othertool sync' }, error: 'Exit code 1\nothertool: no remote' });
+    return s;
   };
   if (person.setup) {
     pay('step', 'type /antibody:setup');
