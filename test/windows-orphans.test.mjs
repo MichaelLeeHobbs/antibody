@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import afterStop, * as pack from '../packs/windows-orphans/post.mjs';
-import { call, tempHome } from './helpers.mjs';
+import { call, onWindows, tempHome } from './helpers.mjs';
 
 // A node server whose parent has exited, as TaskStop leaves one. It ends itself if the test can't.
 const SERVER = "/*“dev”*/const ports=[];for(const host of['127.0.0.1','::1'])require('net').createServer().listen(0,host,function(){if(ports.push(this.address().port)===2)require('fs').writeFileSync(process.env.PORT_FILE,ports.join())});setTimeout(process.exit,60000)";
@@ -51,6 +51,16 @@ test('listening ports are read from netstat whatever language Windows is in (#11
   assert.deepEqual([...pack.listeningPorts(netstat('LISTENING', 'ESTABLISHED'))], want);
   // German ABHÖREN: netstat writes it in the console's code page, so read as UTF-8 the Ö is lost.
   assert.deepEqual([...pack.listeningPorts(netstat('ABH�REN', 'HERGESTELLT'))], want);
+});
+
+test('a process list and a connection list of over 1 MB each are read whole (#144)', () => {
+  const row = (from, to, state, pid) => `  TCP    ${from.padEnd(22)} ${to.padEnd(22)} ${state.padEnd(15)} ${pid}\r\n`;
+  const busy = row('127.0.0.1:50219', '127.0.0.1:5173', 'TIME_WAIT', 0).repeat(20000);
+  const idle = Array.from({ length: 2000 }, (_, i) => ({ ProcessId: i + 10000, ParentProcessId: 4, Name: 'other.exe', CommandLine: 'x'.repeat(1000) }));
+  const server = { ProcessId: 4242, ParentProcessId: 4141, Name: 'node.exe', CommandLine: 'node server.js' };
+  const printed = { 'powershell.exe': JSON.stringify([...idle, server]), netstat: busy + row('127.0.0.1:5173', '0.0.0.0:0', 'LISTENING', 4242) };
+  for (const [bin, text] of Object.entries(printed)) assert.ok(text.length > 1 << 20, `${bin} prints over 1 MB`);
+  assert.match(onWindows(printed, () => afterStop(call('TaskStop', { task_id: 'b1' }))), /pid 4242, port 5173: node server\.js/);
 });
 
 test('a process list that does not parse throws an error that says how it is broken, and quotes none of it', () => {

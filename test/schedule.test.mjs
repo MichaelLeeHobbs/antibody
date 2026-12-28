@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { cli, tempHome } from './helpers.mjs';
-import { canWrite, isReviewRun, modeOf, parseCrontab, parseLaunchd, parseSchtasks, protectedData, reviewRuns, scanTranscript } from '../lib/schedule.mjs';
+import { cli, onWindows, tempHome } from './helpers.mjs';
+import { canWrite, isReviewRun, modeOf, parseCrontab, parseLaunchd, parseSchtasks, protectedData, registeredReviews, reviewRuns, scanTranscript } from '../lib/schedule.mjs';
 
 const task = (name, args, enabled = true) => `<!-- \\${name} -->
 <?xml version="1.0" encoding="UTF-16"?>
@@ -43,6 +43,12 @@ test('registered review jobs are found in Task Scheduler, cron and launchd outpu
   assert.equal(modeOf(parseLaunchd('a.plist', plist)[0].command), 'acceptEdits');
   assert.equal(parseLaunchd('a.plist', plist.replace('<dict>', '<dict><key>Disabled</key><true/>'))[0].enabled, false);
   assert.deepEqual(parseLaunchd('b.plist', '<plist><string>other</string></plist>'), []);
+});
+
+test('a review job is found in a Task Scheduler listing of over 1 MB (#144)', () => {
+  const schtasks = task('other', '/c echo hi').repeat(4000) + task('antibody-review', '/c claude -p "/antibody:review"');
+  assert.ok(schtasks.length > 1 << 20);
+  assert.deepEqual(onWindows({ schtasks }, () => registeredReviews()).map((j) => j.name), ['\\antibody-review']);
 });
 
 test('the data folder is protected under the Claude folder or any .claude folder, not elsewhere', () => {

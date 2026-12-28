@@ -2,6 +2,7 @@
 // that npx/pnpm started, which keeps its port. After TaskStop, name any listening node.exe whose
 // parent is gone, so the session ends it now instead of hitting EADDRINUSE later.
 import { execFileSync } from 'node:child_process';
+import { BUFFER } from '../../lib/spawn.mjs';
 
 // Throws rather than skipping the check: the hook logs what a pack throws, and doctor shows it. A
 // JSON error's own message quotes the text, here people's command lines, so the hook would cut it.
@@ -32,10 +33,10 @@ export default function afterStop(input) {
   // Without UTF-8, Windows PowerShell writes to a pipe in the console's code page. Many (437, 850)
   // turn a curly quote in a command line into a plain ", after ConvertTo-Json's escaping (#117).
   const ps = '[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress';
-  const procs = parseProcesses(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12000, windowsHide: true }));
+  const procs = parseProcesses(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 12000, maxBuffer: BUFFER, windowsHide: true }));
   const alive = new Set(procs.map((p) => p.ProcessId));
   // No `-p TCP`: it leaves out IPv6, where a server on `localhost` often listens.
-  const ports = listeningPorts(execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000, windowsHide: true }));
+  const ports = listeningPorts(execFileSync('netstat', ['-ano'], { encoding: 'utf8', timeout: 5000, maxBuffer: BUFFER, windowsHide: true }));
   const orphans = procs.filter((p) => /^node(\.exe)?$/i.test(p.Name) && ports.has(p.ProcessId) && !alive.has(p.ParentProcessId));
   if (!orphans.length) return null;
   const list = orphans.map((p) => `  pid ${p.ProcessId}, port ${[...new Set(ports.get(p.ProcessId))].join('/')}: ${(p.CommandLine || '').slice(0, 160)}`).join('\n');
