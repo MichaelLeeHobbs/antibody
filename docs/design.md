@@ -184,6 +184,12 @@ The hook swallows every error and exits 0, so a crash never breaks a session. Th
 - **Never in the way.** It runs only after something has gone wrong, and nothing in it can throw. With a `state` folder that can't be written nothing is recorded, and that is accepted. A dry run (`ANTIBODY_DRY_RUN`) records nothing, like every other event. Recording needs `lib/config.mjs` and `lib/events.mjs`, so a release that can't import either can't record; the CLI imports both, so `antibody doctor` then fails outright. The same holds while reading `config.json` throws, since every logged event is redacted with its `redact` patterns.
 - **Bookkeeping.** `error` is not a failure of the person's work, so the review's report and the failure counts leave it out, and it doesn't move the point from which `friction` counts what antibody said. `antibody doctor` warns about the last 7 calendar days, today included, counted in UTC as the markers are (how many distinct crashes on how many days, and the newest one's name, message and frame, with its event id; the line says it is a bug in antibody and that `/antibody:bug` reports it, since the review quotes a WARN to the person first) and still passes; `antibody friction` prints the same count for its window. The hook says nothing to the model about a crash.
 
+## A newer release
+
+- **One session start a week, whatever comes out in between.** The notice used to show in three sessions a day, and again for each new version, so someone who didn't care to update heard it about 80 times a month. `toldAt` in `state/update.json` holds when it was last told, and an older version's `toldAt` counts the same way.
+- **That can be a session nobody watches.** It is accepted: the notice comes back a week later while the person is behind. It never shows in a session in the data folder, though: the review antibody starts there runs just after the update check, and would often use the week up.
+- **`antibody doctor` and `antibody update-check` say it every time.** They are asked.
+
 ## What's new after an update
 
 A release can need a step by hand, and that notice shows at every session start until the person confirms it. So it matters where "since" begins for someone who never confirmed anything.

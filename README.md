@@ -120,7 +120,7 @@ If a release needs something from you, the next session start says what, and kee
 <details>
 <summary>How the update check works</summary>
 
-Claude Code doesn't update plugins from marketplaces outside Anthropic's own, or light up the Update button for them, so antibody looks for a newer release itself: once a day, in its own process, a GET of `plugin.json` from GitHub. It tells you in up to 3 new sessions a day and never installs anything. From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off as **Network** below says.
+Claude Code doesn't update plugins from marketplaces outside Anthropic's own, or light up the Update button for them, so antibody looks for a newer release itself: once a day, in its own process, a GET of `plugin.json` from GitHub. It tells you in one session a week at most, naming the newest release by then, and never installs anything. From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off as **Network** below says.
 
 An old `Bash(node ".../<version>/bin/antibody.mjs" *)` permission entry from before 0.3.0 stops matching after an update; `Bash(antibody *)` replaces it, and `antibody permissions` lists any that are left so you can delete them.
 </details>

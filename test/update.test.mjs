@@ -84,7 +84,7 @@ test('a failed check is reported and not retried until tomorrow', () => {
   h.done();
 });
 
-test('session start names a newer release in three sessions a day, and stays quiet when off or current', () => {
+test('session start names a newer release in one session a week, and stays quiet when off or current', () => {
   const h = tempHome();
   // Caught up on what's new, so only the update notice can speak: session starts are logged, so the
   // log exists from the first one and a state file with no seenVersion would read as an old install.
@@ -95,18 +95,51 @@ test('session start names a newer release in three sessions a day, and stays qui
   assert.equal(first.hookSpecificOutput.hookEventName, 'SessionStart');
   assert.match(first.hookSpecificOutput.additionalContext, /antibody 99\.0\.0 is out[\s\S]*end of your first reply/, 'Claude gets it too, for the desktop app');
   assert.match(first.systemMessage, /then start a new Claude session:\n  claude plugin marketplace update antibody\n  claude plugin update antibody@antibody\n/, 'the commands one per line, and the restart');
-  assert.ok(start(h.env) && start(h.env), 'second and third sessions');
-  assert.equal(start(h.env), null, 'told three times today');
-  writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: '99.0.1', toldVersion: '99.0.0', toldAt: new Date().toISOString(), toldCount: 3 });
-  assert.match(start(h.env).systemMessage, /99\.0\.1 is out/, 'a newer version starts the count again');
-  writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: '99.0.0', toldVersion: '99.0.0', toldAt: new Date(Date.now() - 2 * 864e5).toISOString(), toldCount: 3 });
-  assert.ok(start(h.env), 'a new day starts the count again');
+  assert.equal(start(h.env), null, 'told this week');
+  // The state as the first start left it, told `days` ago, with a later release out by now.
+  const file = join(h.env.ANTIBODY_HOME, 'state', 'update.json');
+  const later = (days) => writeState(h, { ...JSON.parse(readFileSync(file, 'utf8')), latest: '99.0.1', toldAt: new Date(Date.now() - days * 864e5).toISOString() });
+  later(6.9);
+  assert.equal(start(h.env), null, 'a newer version waits for the week to end');
+  assert.match(cli(h.env, 'doctor').out, /note  antibody 99\.0\.1 is out/, 'doctor says it meanwhile');
+  later(7.1);
+  assert.match(start(h.env).systemMessage, /antibody 99\.0\.1 is out/, 'a week later, the newest version by then');
+  assert.equal(start(h.env), null, 'and once again only');
   writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: VERSION });
   assert.equal(start(h.env), null, 'nothing newer');
   writeState(h, { ...seen, checkedAt: new Date().toISOString(), latest: '99.0.0' });
   assert.equal(start({ ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1' }), null, 'switched off by env');
   writeFileSync(join(h.env.ANTIBODY_HOME, 'config.json'), JSON.stringify({ updateCheck: false }));
   assert.equal(start(h.env), null, 'switched off in config');
+  h.done();
+});
+
+test('an older version\'s record of a newer release told never gives a burst', () => {
+  const h = tempHome();
+  const old = (extra) => writeState(h, { seenVersion: VERSION, checkedAt: new Date().toISOString(), latest: '99.0.1', toldVersion: '99.0.0', ...extra });
+  const ago = (d) => new Date(Date.now() - d * 864e5).toISOString();
+  const told = () => [1, 2, 3].map(() => /is out/.test(start(h.env)?.systemMessage));
+  old({ toldAt: ago(2), toldCount: 3 });
+  assert.deepEqual(told(), [false, false, false], 'told two days ago');
+  old({ toldAt: ago(0), toldCount: 1 });
+  assert.deepEqual(told(), [false, false, false], 'told today, with two of its three left');
+  for (const [toldAt, why] of [[ago(8), 'over a week ago'], [ago(-30), 'dated ahead by a clock since set back'], ['junk', 'no date'], [undefined, 'none']]) {
+    old({ toldAt, toldCount: 3 });
+    assert.deepEqual(told(), [true, false, false], why);
+  }
+  h.done();
+});
+
+test('the week\'s word on a newer release is not used up in the data folder or by a start that finds another deciding', () => {
+  const h = tempHome();
+  const home = h.env.ANTIBODY_HOME;
+  writeState(h, { seenVersion: VERSION, checkedAt: new Date().toISOString(), latest: '99.0.0' });
+  assert.equal(said(h.env, { cwd: home }), '', 'the review itself');
+  const lock = join(home, 'state', 'update.lock');
+  writeFileSync(lock, '');
+  assert.doesNotMatch(said(h.env), /is out/, 'another start holds the lock');
+  rmSync(lock);
+  assert.match(said(h.env), /antibody 99\.0\.0 is out/);
   h.done();
 });
 

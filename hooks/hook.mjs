@@ -726,14 +726,14 @@ async function sessionStart(input) {
   // for doctor.
   const quiet = config().unattended;
   const parts = quiet ? [] : [['whats-new', whatsNew()]];
-  if (checkEnabled()) {
-    if (due()) background(['update-check', '--quiet']);
-    if (!quiet) parts.push(['update', notice()]);
-  }
   // The rest is for a session's own start: never in a subagent, and never in the data folder, where the
   // review itself runs and nobody reads a notice.
   const setUp = existsSync(paths().home);
   const own = setUp && !input.agent_id && isRealTraffic(input) && !(typeof input.cwd === 'string' && inside(input.cwd, paths().home));
+  if (checkEnabled()) {
+    if (due()) background(['update-check', '--quiet']);
+    if (!quiet && own) parts.push(['update', notice()]);
+  }
   if (own && config().autoReview === true) startReview();
   // Reviews, then field reports: the one opt-in question and the weekly ask for those who said yes. All
   // are decided before this start is logged, and not at a resume. A failure here costs the notice,
