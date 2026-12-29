@@ -573,7 +573,7 @@ export default [
       ],
       pass: [
         ...optInCases('autoReview').pass,
-        'antibody review --auto off', { tool: 'PowerShell', command: 'antibody review --auto off' }, 'bash -c "antibody review --auto off"', 'antibody review --question', 'antibody review --if-due', 'antibody review', 'antibody review --auto off && echo on',
+        'antibody review --auto off', { tool: 'PowerShell', command: 'antibody review --auto off' }, 'bash -c "antibody review --auto off"', 'antibody review --question', 'antibody review --claim', 'antibody review --if-due', 'antibody review', 'antibody review --auto off && echo on',
         'echo "run antibody review --auto on"', 'grep -rn "antibody review --auto on" README.md', 'git commit -m "docs: antibody review --auto on"', { tool: 'PowerShell', command: 'Write-Host "antibody review --auto on"' }, 'antibody share --off',
       ],
     },

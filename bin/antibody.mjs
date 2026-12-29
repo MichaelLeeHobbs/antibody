@@ -20,7 +20,7 @@ import { REFUSED_OFTEN, refusalRate, refusedOften } from '../lib/refused.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { REVIEW_COMMAND, canWrite, cronPath, ifDueCommand, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
-import { claimReview, failingReviews, overdue, readRun, reviewDue, reviewQuestion, runReview, setAutoReview } from '../lib/due.mjs';
+import { claimReview, claimRun, failingReviews, overdue, readRun, reviewDue, reviewQuestion, runReview, setAutoReview } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, readState, refresh, seenVersion } from '../lib/update.mjs';
@@ -160,6 +160,8 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         went wrong since, or it is a week old; otherwise exit at
                                         once without starting Claude. For cron, a boot script or
                                         the end of a job, not for a Claude session
+  review --claim                        the first step of /antibody:review: says whether to go on, or to
+                                        stop because another review is running
   review --auto on|off                  whether a session start may do that by itself, in the
                                         background; only the person says on
   review --question                     ask that once (setup does); prints nothing when it was
@@ -1195,7 +1197,14 @@ async function main() {
           : 'antibody won\'t start the review by itself or remind you about it. /antibody:review still runs one, and so does a schedule of your own.');
         return;
       }
-      if (!flag('--if-due') || args.length) fail(`Usage: ${CLI} review --if-due, --auto on|off or --question\nTo review now whether it is due or not, run /antibody:review in Claude.`);
+      if (args[0] === '--claim' && args.length === 1) {
+        // Before setup it creates nothing; the review's next step says what is missing.
+        const busy = existsSync(paths().home) ? claimRun() : null;
+        // Not a failure either way: a failed call would be logged as one, for the next review.
+        say(busy ? `Stop: ${busy}` : 'Go on: no other review is running.');
+        return;
+      }
+      if (!flag('--if-due') || args.length) fail(`Usage: ${CLI} review --if-due, --auto on|off, --claim or --question\nTo review now whether it is due or not, run /antibody:review in Claude.`);
       if (!existsSync(paths().home)) fail(`No data folder; run: ${CLI} init`);
       // The allow entry for `antibody` would otherwise let any session start another Claude unasked.
       if (process.env.CLAUDECODE) {

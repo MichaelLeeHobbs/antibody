@@ -321,6 +321,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `export`, `schedule`;
 - `review --auto on|off` and `review --question`: whether the review may run by itself, and the one question about it (see "The review runs by itself");
 - `review --if-due`: start the review only when one is due (see "A machine nobody sits at");
+- `review --claim`: the first step of `/antibody:review`, which stops there when another review is running;
 - `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, or of the last update if it needed nothing from you, and `--seen` to confirm them;
 - `bug`: draft a bug report about antibody, and file it with `gh` (see below);
 - `share [--days N] [--out <file>]` and `share --submit <file> --as <login>`: draft a field report and send it (see "Field reports").
@@ -408,6 +409,7 @@ To schedule it yourself, run it in Auto mode, from the data folder: the desktop 
 
 - **It needs your yes, once.** The review uses your Claude usage and runs in Auto mode with nobody approving its steps. `/antibody:setup` asks, and an install that was never asked and has had no review for two days is asked in one session start. No answer means no. If a session runs `review --auto on` itself, or sets `"autoReview": true` in `config.json` with a file edit or a shell command that names both, antibody asks you first (in auto mode, Claude Code's own permission checks decide). A session can't switch that rule off. The rule reads what a call says, so a change made inside a script file isn't seen.
 - **It uses the `claude` command's own login,** not the desktop app's. If two reviews in a row write nothing, antibody tells you, and again each week while it lasts. `claude -p "hi"` in your own terminal shows whether the login works.
+- **Only one review runs at a time.** One you or your schedule started counts: a session start leaves it alone, and `/antibody:review` says so and stops when another began within the last two hours and hasn't written its summary. After two hours a review that was cut short no longer counts.
 - **Without an answer,** antibody reminds you in one session a week that the review hasn't run. After `antibody review --auto off` it doesn't. `"reviewReminder": false` in `config.json` turns off everything a session start says about reviews.
 
 The setting is `"autoReview": true` or `false` in `config.json`; without it you haven't answered. `antibody doctor` says which it is.

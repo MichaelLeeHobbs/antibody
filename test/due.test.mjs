@@ -5,7 +5,7 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { CLI, HOOK, cli, pre, tempHome } from './helpers.mjs';
+import { CLI, HOOK, ROOT, cli, pre, tempHome } from './helpers.mjs';
 import { REVIEW_QUESTION, reviewDue } from '../lib/due.mjs';
 import { ON_COMMAND, PERSON_DENY } from '../lib/share.mjs';
 import { cronPath, ifDueCommand, modeOf, parseCrontab, parseLaunchd } from '../lib/schedule.mjs';
@@ -22,15 +22,16 @@ const reviewed = (home, ms) => {
 };
 
 // A set-up install whose `claude` logs its arguments and folder, then writes a review file or not.
-function machine({ writes = true, exit = 0, slow = 0 } = {}) {
+function machine({ writes = true, exit = 0, slow = 0, claims = false } = {}) {
   const h = tempHome();
   const bin = join(h.dir, 'path');
   mkdirSync(bin);
   const log = join(h.dir, 'claude.log');
   writeFileSync(join(bin, 'claude.mjs'), `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 let stdin = '';
 try { stdin = readFileSync(0, 'utf8'); } catch {}
-appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), stdin, session: Object.keys(process.env).filter((k) => /^CLAUDE(CODE|_CODE_(SESSION|CHILD|MESSAGING))/.test(k)), token: process.env.CLAUDE_CODE_OAUTH_TOKEN }) + '\\n');
+appendFileSync(${JSON.stringify(log)}, JSON.stringify({ args: process.argv.slice(2), cwd: process.cwd(), stdin, session: Object.keys(process.env).filter((k) => /^CLAUDE(CODE|_CODE_(SESSION|CHILD|MESSAGING))/.test(k)), token: process.env.CLAUDE_CODE_OAUTH_TOKEN${claims ? `, claim: execFileSync(process.execPath, [${JSON.stringify(CLI)}, 'review', '--claim'], { encoding: 'utf8' })` : ''} }) + '\\n');
 await new Promise((r) => setTimeout(r, ${slow}));
 if (${writes}) writeFileSync('reviews/' + new Date().toISOString().slice(0, 10) + '.md', 'done');
 process.exit(${exit});
@@ -104,6 +105,84 @@ test("what is piped to the command stays out of the review's prompt", () => {
   assert.equal(r.status, 0, r.stderr);
   assert.deepEqual(m.runs().map((x) => x.stdin), ['']);
   m.done();
+});
+
+const claimAs = (m, session, extra = {}) => cli({ ...m.env, CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: session, ...extra }, 'review', '--claim');
+const claimedAt = (m, ms, session = 'hand') => writeFileSync(join(m.home, 'state', 'review-claim.json'), JSON.stringify({ started: ago(ms), session }));
+
+test('a review run by hand claims the run: another stops with a plain sentence, itself goes on, and none is due', () => {
+  const m = machine();
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  const first = claimAs(m, 'a');
+  assert.deepEqual([first.code, first.out], [0, 'Go on: no other review is running.\n']);
+  assert.match(claimAs(m, 'a').out, /^Go on/, 'its own first step again, after a compaction');
+  const other = claimAs(m, 'b');
+  assert.equal(other.code, 0, 'a failed call would be logged for the next review');
+  assert.match(other.out, /^Stop: another review started 0 minute\(s\) ago and hasn't finished[\s\S]*a new one can start 120 minute\(s\) from now/);
+  assert.match(claimAs(m, '').out, /^Stop/, 'a session that has no id');
+  assert.match(m.ifDue().out, /No review due: one that started 0 minute\(s\) ago seems to be running still/);
+  assert.equal(m.runs().length, 0);
+  m.reviewed(-1000);
+  assert.match(claimAs(m, 'b').out, /^Go on/, 'the first has written its file');
+  m.done();
+});
+
+test('a claim whose review died expires, and one from a clock that ran ahead never counts', () => {
+  const m = machine();
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  claimedAt(m, 1.9 * HOUR);
+  assert.match(claimAs(m, 'b').out, /^Stop/);
+  for (const ms of [2.1 * HOUR, -DAY]) {
+    claimedAt(m, ms);
+    assert.match(claimAs(m, 'b').out, /^Go on/);
+  }
+  claimedAt(m, 2.1 * HOUR);
+  assert.match(m.ifDue().out, /Starting the review/);
+  m.done();
+});
+
+test('a claim that cannot be written does not cost the review', () => {
+  const m = machine();
+  mkdirSync(join(m.home, 'state', 'review-claim.json', 'x'), { recursive: true });
+  assert.match(claimAs(m, 'a').out, /^Go on/);
+  m.done();
+});
+
+test('the review --if-due starts goes past its own claim, stops one run by hand meanwhile, and frees the run when it ends', async () => {
+  const m = machine({ writes: false, slow: 2500, claims: true });
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  const ended = new Promise((done) => { spawn(process.execPath, [CLI, 'review', '--if-due'], { env: m.env, stdio: 'ignore' }).on('close', done); });
+  await until(() => m.runs().length, 'the start of the review');
+  assert.match(m.runs()[0].claim, /^Go on/);
+  assert.match(claimAs(m, 'hand').out, /^Stop/);
+  await ended;
+  assert.match(claimAs(m, 'hand').out, /^Go on/, 'it wrote nothing, and is known to have ended');
+  m.done();
+});
+
+test('a scheduled review is known by its session in the data folder: none starts beside it, and it does not stop itself', () => {
+  const m = machine();
+  const session = (ms, cwd = m.home) => m.events({ kind: 'failure', ts: ago(3 * HOUR) }, { kind: 'session', ts: ago(ms), session_id: 'sched', cwd });
+  session(5 * 60000);
+  assert.match(m.ifDue().out, /No review due: one that started 5 minute\(s\) ago/);
+  assert.match(claimAs(m, 'sched').out, /^Go on/);
+  rmSync(join(m.home, 'state', 'review-claim.json'));
+  session(5 * 60000, '/repo');
+  assert.match(m.ifDue().out, /Starting the review/, 'a session anywhere else is no review');
+  m.done();
+  const died = machine();
+  died.events({ kind: 'failure', ts: ago(3 * HOUR) }, { kind: 'session', ts: ago(2.1 * HOUR), session_id: 'sched', cwd: died.home });
+  assert.match(died.ifDue().out, /Starting the review/);
+  died.done();
+});
+
+test("the review's prompt claims the run before anything else", () => {
+  const steps = readFileSync(join(ROOT, 'commands', 'review.md'), 'utf8').split('\n## Steps\n')[1];
+  assert.ok(steps.indexOf('$CLI review --claim') < steps.indexOf('$CLI doctor'));
+  const h = tempHome();
+  assert.equal(cli(h.env, 'review', '--claim').code, 0);
+  assert.ok(!existsSync(h.env.ANTIBODY_HOME), 'nothing is created before setup');
+  h.done();
 });
 
 const keepHome = (t) => {
