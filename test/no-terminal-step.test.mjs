@@ -3,10 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { HOOK, ROOT, addRule, call, cli, events, hook, pre, tempHome } from './helpers.mjs';
 import { LEARNED_LEAD } from '../lib/lessons.mjs';
+import { MAX_BYTES, offLimits } from '../lib/local-files.mjs';
 
 const RULES = '# Learned rules\n\nShort rules.\n\n- List a folder before naming files in it. (AB-0012, 2026-12-07)\n';
 
@@ -94,6 +96,98 @@ test('text that only looks like the import does not count, since nothing loads t
     h.claudeMd(text);
     assert.match(given(h.env) ?? '', /List a folder/, text);
   }
+  h.done();
+});
+
+// Every path the hook gives to the file system, by a stand-in for node:fs that lists them.
+function touched(h, extra) {
+  const spy = join(h.dir, 'spy.mjs');
+  const log = join(h.dir, 'touched.log');
+  writeFileSync(log, '');
+  writeFileSync(spy, `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const write = fs.appendFileSync;
+let busy = false;
+const watch = (o, k) => { const real = o[k]; o[k] = Object.assign((p, ...a) => { if (!busy && typeof p === 'string') { busy = true; write(${JSON.stringify(log)}, p + '\\n'); busy = false; } return real(p, ...a); }, real); };
+for (const k of ['openSync', 'readFileSync', 'statSync', 'lstatSync', 'existsSync', 'readlinkSync', 'realpathSync', 'readdirSync', 'accessSync']) watch(fs, k);
+watch(fs.realpathSync, 'native');
+syncBuiltinESMExports();
+`);
+  const text = given({ ...h.env, NODE_OPTIONS: `--import ${pathToFileURL(spy).href}` }, extra);
+  return { text, paths: readFileSync(log, 'utf8').split('\n').filter(Boolean) };
+}
+
+test('an import that leads to a share or a device is never opened, however it is written', () => {
+  const h = install();
+  const names = ['//far-host/share/x.md', '\\\\far-host\\share\\x.md', '/\\far-host/share/x.md', '\\/far-host\\share\\x.md', '//?/UNC/far-host/share/x.md', '\\\\?\\UNC\\far-host\\share\\x.md', '//./pipe/far-host', '\\\\.\\pipe\\far-host', '\\??\\UNC\\far-host\\x.md', '//far-host/share/antibody/learned.md', '\\\\far-host\\antibody\\learned.md'];
+  writeFileSync(join(h.work, 'CLAUDE.md'), names.map((n) => `@${n}\n`).join(''));
+  const { text, paths } = touched(h, { cwd: h.work });
+  assert.match(text ?? '', /List a folder/, 'so the hook gives the rules itself');
+  assert.ok(paths.some((p) => /[\\/]deep[\\/]CLAUDE\.md$/.test(p)), 'the file that names them was read');
+  assert.deepEqual(paths.filter((p) => p.includes('far-host')), []);
+  h.done();
+});
+
+test('a link that leads to a share is read as a link and not followed; one that stays here is followed', { skip: process.platform === 'win32' && 'links need a privilege there' }, () => {
+  const h = install();
+  symlinkSync('//far-host/share', join(h.work, 'dir'));
+  symlinkSync('\\\\far-host\\share\\more.md', join(h.work, 'file.md'));
+  writeFileSync(join(h.work, 'CLAUDE.md'), '@dir/learned.md\n@dir/more.md\n@file.md\n');
+  const { text, paths } = touched(h, { cwd: h.work });
+  assert.match(text ?? '', /List a folder/);
+  assert.ok(['/deep/dir', '/deep/file.md'].every((end) => paths.some((p) => p.endsWith(end))), 'each link was looked at');
+  assert.deepEqual(paths.filter((p) => /far-host|deep\/dir\//.test(p)), []);
+  writeFileSync(join(h.dir, 'mine.md'), `@${join(h.env.ANTIBODY_HOME, 'learned.md')}\n`);
+  symlinkSync('../../mine.md', join(h.work, 'here.md'));
+  writeFileSync(join(h.work, 'CLAUDE.md'), '@here.md\n');
+  assert.equal(given(h.env, { cwd: h.work }), null);
+  h.done();
+});
+
+test('in a session whose folder is on a share, no import is followed', () => {
+  const h = install();
+  // To Linux and macOS a second slash means nothing, so the file is really there.
+  writeFileSync(join(h.work, 'CLAUDE.md'), `@${join(h.env.ANTIBODY_HOME, 'learned.md')}\n`);
+  assert.match(given(h.env, { cwd: process.platform === 'win32' ? '\\\\localhost\\none\\work' : `/${h.work}` }) ?? '', /List a folder/);
+  h.done();
+});
+
+test('a share and a device are told by the text of a path', () => {
+  for (const p of ['//h/s', '\\\\h\\s', '/\\h', '\\/h', '\\\\?\\C:\\x', '//./COM1', '\\??\\C:\\x']) for (const os of ['win32', 'linux']) assert.equal(offLimits(p, os), true, `${p} on ${os}`);
+  for (const p of ['C:\\x\\NUL', 'C:/x/con.md', 'com1', 'x/aux/y.md', 'LPT1:']) assert.deepEqual([offLimits(p, 'win32'), offLimits(p, 'linux')], [true, false], p);
+  for (const p of ['C:\\x\\y.md', '/home/u/x.md', 'docs/console.md', '../x.md', 'C:/x//y.md', 'com10.md']) assert.equal(offLimits(p, 'win32'), false, p);
+});
+
+test('an import that is no plain file of a sensible size ends the search there, without a wait', { skip: process.platform === 'win32' && 'no fifo there' }, () => {
+  const h = install();
+  assert.equal(spawnSync('mkfifo', [join(h.work, 'pipe.md')]).status, 0);
+  const learned = `@${join(h.env.ANTIBODY_HOME, 'learned.md')}\n`;
+  writeFileSync(join(h.work, 'big.md'), learned + 'x'.repeat(MAX_BYTES));
+  for (const to of ['pipe.md', 'big.md', '/dev/zero', '/dev/tty', '/proc/kmsg']) {
+    writeFileSync(join(h.work, 'CLAUDE.md'), `@${to}\n`);
+    const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd: h.work }), env: h.env, encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.signal, null, `${to} held the session up`);
+    assert.match(r.stdout, /List a folder/, to);
+  }
+  writeFileSync(join(h.work, 'big.md'), learned);
+  writeFileSync(join(h.work, 'CLAUDE.md'), '@big.md\n');
+  assert.equal(given(h.env, { cwd: h.work }), null, 'the same file, small');
+  h.done();
+});
+
+test('a project with imports without end costs a session start a bounded look', () => {
+  const h = install();
+  for (let i = 0; i < 400; i++) writeFileSync(join(h.work, `f${i}.md`), `@f${i + 1}.md\n`);
+  writeFileSync(join(h.work, 'CLAUDE.md'), Array.from({ length: 400 }, (_, i) => `@f${i}.md @none${i}.md\n`).join(''));
+  const { text, paths } = touched(h, { cwd: h.work });
+  assert.match(text ?? '', /List a folder/);
+  const looked = new Set(paths.filter((p) => /[\\/](?:f|none)\d+\.md$/.test(p)));
+  assert.ok(looked.size > 20 && looked.size <= 200, `${looked.size} files`);
+  // Comments that never close: searched for their end one by one, this took minutes.
+  writeFileSync(join(h.work, 'CLAUDE.md'), '<!--'.repeat(MAX_BYTES / 4 - 1));
+  const begun = Date.now();
+  assert.match(given(h.env, { cwd: h.work }) ?? '', /List a folder/);
+  assert.ok(Date.now() - begun < 3000);
   h.done();
 });
 
