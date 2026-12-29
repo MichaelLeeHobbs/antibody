@@ -57,7 +57,7 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
   const env = () => {
     now += 1000; // the clock stands still inside a process, so a reading never depends on its speed
     const e = { ...process.env, CLAUDE_CONFIG_DIR: claude, CLAUDE_PLUGIN_ROOT: root, ANTIBODY_SIM_NOW: String(now), NODE_OPTIONS: `--import ${pathToFileURL(join(HERE, 'clock.mjs')).href}`, ANTIBODY_UPDATE_URL: 'http://127.0.0.1:9/plugin.json', ANTIBODY_SCHEDULE_JOBS: '[]', SIM_LOGIN: person.login || 'ok' };
-    for (const k of Object.keys(e)) if (/^path$/i.test(k) || ['ANTIBODY_HOME', 'CLAUDECODE', 'ANTIBODY_DRY_RUN', 'ANTIBODY_NO_UPDATE_CHECK', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'].includes(k)) delete e[k];
+    for (const k of Object.keys(e)) if (/^path$/i.test(k) || ['ANTIBODY_HOME', 'CLAUDECODE', 'ANTIBODY_DRY_RUN', 'ANTIBODY_NO_UPDATE_CHECK', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'DISABLE_AUTOUPDATER', 'DISABLE_UPDATES', 'FORCE_AUTOUPDATE_PLUGINS', 'CLAUDE_CODE_PLUGIN_CACHE_DIR'].includes(k)) delete e[k];
     e.PATH = PATH;
     return e;
   };
