@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { call, cli, hook, tempHome } from './helpers.mjs';
 
@@ -11,7 +11,7 @@ test('init, doctor and test on a fresh install', () => {
   const init = cli(h.env, 'init', '--packs', 'git-bash-windows,windows-orphans');
   assert.equal(init.code, 0, init.err);
   assert.match(init.out, /packs: core, git-bash-windows, windows-orphans\)/);
-  assert.match(init.out, /^  node ".*antibody\.mjs" permissions --apply$/m, 'the one command for the person, on its own line');
+  assert.match(init.out, /Nothing else to do[\s\S]*Optional[\s\S]*^  node ".*antibody\.mjs" permissions --apply$/m, 'the one optional command for the person, on its own line');
   assert.match(init.out, /settings\.json and ~\/\.claude\/CLAUDE\.md/, 'says what that command changes');
   assert.doesNotMatch(init.out, /"deny"/, 'no JSON block: permissions lists the entries');
   assert.doesNotMatch(init.out, /&&/, 'nothing that breaks in Windows PowerShell 5.1');
@@ -241,6 +241,21 @@ test('the antibody shims run the CLI', () => {
     ? execFileSync('cmd.exe', ['/d', '/c', join(bin, 'antibody.cmd'), 'help'], { encoding: 'utf8' })
     : execFileSync('sh', [join(bin, 'antibody'), 'help'], { encoding: 'utf8' });
   assert.match(out, /^antibody: learn from/);
+});
+
+test('the cmd shim runs the person\'s node, not one lying in the current folder, and leaves their shell as it was', () => {
+  const file = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'antibody.cmd');
+  const lines = readFileSync(file, 'utf8').split(/\r?\n/).filter((l) => l && !/^(?:@echo off|rem )/.test(l));
+  assert.deepEqual(lines, ['setlocal', 'set "NoDefaultCurrentDirectoryInExePath=1"', 'node "%~dp0antibody.mjs" %*'], 'setlocal keeps the variable in, and node comes last so its exit code is the shim\'s');
+  if (process.platform !== 'win32') return;
+  const h = tempHome();
+  writeFileSync(join(h.dir, 'node.cmd'), '@echo planted\r\n');
+  writeFileSync(join(h.dir, 'run.cmd'), `@echo off\r\ncall "${file}" help\r\nset NoDefaultCurrentDirectoryInExePath\r\necho done\r\n`);
+  const env = Object.fromEntries(Object.entries(h.env).filter(([k]) => !/^NoDefaultCurrentDirectoryInExePath$/i.test(k)));
+  const r = spawnSync('cmd.exe', ['/d', '/c', join(h.dir, 'run.cmd')], { cwd: h.dir, env, encoding: 'utf8' });
+  assert.match(r.stdout, /^antibody: learn from[\s\S]*done/);
+  assert.doesNotMatch(r.stdout, /planted|InExePath=1/);
+  h.done();
 });
 
 test('export strips local details and ships in shadow', () => {

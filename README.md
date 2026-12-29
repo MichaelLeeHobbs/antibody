@@ -78,11 +78,13 @@ You need Claude Code and Node 18 or later (CI runs the suite on Linux, macOS and
 
    `claude plugin list` should now show `antibody@antibody` as enabled. If adding the marketplace fails while cloning (git trying SSH without your keys), use `claude plugin marketplace add https://github.com/MichaelLeeHobbs/antibody.git`. In the terminal Claude UI, `/plugin install antibody@antibody` works too.
 
-2. **Start a new Claude session and run `/antibody:setup`.** The CLI and the desktop app's Code tab both work; they share `~/.claude`. Setup creates the data folder, checks the install, gives you one command, and asks once whether antibody may ask you weekly to send a field report (see **Field reports** under [Reference](#reference)).
+2. **Start a new Claude session and run `/antibody:setup`.** The CLI and the desktop app's Code tab both work; they share `~/.claude`. Setup creates the data folder, checks the install, and asks two things once: whether the daily review may run by itself, and whether antibody may ask you weekly to send a field report (see **Field reports** under [Reference](#reference)).
 
-3. **Run that command in your own terminal.** It looks like `node "<plugin folder>/bin/antibody.mjs" permissions --apply`. It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds antibody's permission entries and the line that loads its learned rules. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
+3. **Let new versions arrive by themselves (recommended).** Run the `auto-update on` command that setup prints, in your own terminal. New versions then arrive by themselves, and one can run before you have read what changed. `auto-update off` turns it off again, and antibody works without it: it then tells you when a release is out (see **Updating** under [Reference](#reference)).
 
-Then schedule the review daily: in the desktop app, a scheduled task with the prompt `/antibody:review`, the data folder as its folder, and permission mode Auto; otherwise `antibody schedule` prints an OS task. If the review hasn't run for two days, antibody reminds you. For a server nobody sits at, see **A machine nobody sits at** under [Reference](#reference).
+That's all. Each session gets antibody's learned rules at its start, and the one-line notes it writes need no approval. If you said yes to the review, a session start opens it in the background when there is something to review, at most once a day (see **The review runs by itself** under [Reference](#reference)). If you would rather schedule it yourself, `antibody schedule` prints how. For a server nobody sits at, see **A machine nobody sits at** under [Reference](#reference).
+
+Optional: `node "<plugin folder>/bin/antibody.mjs" permissions --apply`, in your own terminal (setup prints it with the real path). It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds deny entries that keep sessions out of your settings and antibody's log and guards, an allow entry for every `antibody` command, and the line that loads the learned rules, which reaches subagents too. It turns auto-update on as well, unless you turned it off yourself or add `--no-auto-update`. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
 
 To do it all by hand instead, see **Setting up by hand** under [Reference](#reference), which also has **Updating**.
 
@@ -90,55 +92,58 @@ To do it all by hand instead, see **Setting up by hand** under [Reference](#refe
 
 | Pack | What it does |
 |---|---|
-| `core` (always on) | Protects antibody itself: a session can't edit the plugin's files, the event log or local guards, disable the plugin, file a bug report, or confirm an update's what's-new notice without you. Edits to the plugin's files and the event log are refused outright; the rest ask you, which in auto mode means a warning and Claude Code's own permission checks decide. Refuses commands that would hang reading stdin (`grep pattern` with no file, `sort -u` with nothing piped in). |
+| `core` (always on) | Protects antibody itself: a session can't edit the plugin's files, the event log or local guards, disable the plugin, file a bug report, confirm an update's what's-new notice, or let the review run by itself without you. Edits to the plugin's files and the event log are refused outright; the rest ask you, which in auto mode means a warning and Claude Code's own permission checks decide. Refuses commands that would hang reading stdin (`grep pattern` with no file, `sort -u` with nothing piped in). |
 | `git-bash-windows` | For Windows with Git Bash: refuses the forms bash really mangles: a heredoc with an unquoted delimiter whose body holds backticks, backslashes or `${`; and an inline `node -e` with a backtick or `${` outside single quotes. Warns on an unquoted heredoc that writes a file. Rewrites `tail -5 a b` to `tail -n 5 a b`. |
 | `windows-orphans` | After a background task is stopped on Windows, it names node processes still holding a port. |
-| `protect-settings` (opt-in) | Asks you before a session edits `settings.json` or `settings.local.json`, or runs `permissions --apply` (reading is fine). This is access control rather than a failure rule, and Claude Code's own permission flow already covers it, so it's off unless you add it. |
+| `protect-settings` (opt-in) | Asks you before a session edits `settings.json` or `settings.local.json`, or runs `permissions --apply` or `auto-update on|off` (reading is fine). This is access control rather than a failure rule, and Claude Code's own permission flow already covers it, so it's off unless you add it. |
 
-Turn packs on in `config.json` (`"packs": ["git-bash-windows"]`). Switch any single shipped rule with `antibody rule demote|retire <id>`.
+Turn packs on in `config.json` (`"packs": ["git-bash-windows"]`). Switch any single shipped rule with `antibody rule demote|retire <id>`, except the few that ask before something only you say yes to: sending a field report, the weekly ask for one, and a review that runs by itself.
 
 ## Reference
 
 Everything else, one click away.
 
 <details>
-<summary><b>Updating</b>: two commands, and how the daily update check works</summary>
+<summary><b>Updating</b>: by itself after one command, or by hand with two</summary>
 
 ### Updating
 
-When a new release is out, antibody says so at session start (the CLI shows it on screen; in the desktop app, Claude mentions it at the end of its first reply). To update, run these in your own terminal:
+**Let Claude Code do it (recommended).** Run this once, in your own terminal (setup prints it with the real path):
+
+```
+node "<plugin folder>/bin/antibody.mjs" auto-update on
+```
+
+New versions then arrive by themselves, and one can run before you have read what changed. Claude Code looks for one in the minutes after a session starts, and your next session uses it. `auto-update off`, run the same way, turns it off again. The command sets `autoUpdate` on antibody's entry under `extraKnownMarketplaces` in `~/.claude/settings.json`, after a backup. It also sets `FORCE_AUTOUPDATE_PLUGINS=1` under `env` there, because the desktop app switches plugin updates off in its sessions. Any other marketplace you have on auto-update then updates in the desktop app as well. If you use only the terminal, Claude Code's own switch does the job too: `/plugin` → Marketplaces → antibody. antibody can't turn it on for you: Claude Code leaves that to you or your admin.
+
+`DISABLE_AUTOUPDATER=1`, `DISABLE_UPDATES=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns it off for every plugin, unless `FORCE_AUTOUPDATE_PLUGINS=1` is set as well. If you have set one of the three yourself, in your settings or your terminal, the command leaves it in charge and says so. `antibody doctor` says whether it is on.
+
+**Or update by hand.** While auto-update is off, antibody says at a session start when a new release is out, once a week at most (the CLI shows it on screen; in the desktop app, Claude mentions it at the end of its first reply). To update, run these in your own terminal:
 
 ```
 claude plugin marketplace update antibody
 claude plugin update antibody@antibody
 ```
 
-Then start a new Claude session (or run `/reload-plugins`) so the new version loads. Your data folder, settings and learned rules carry over.
+Then start a new Claude session (or run `/reload-plugins`) so the new version loads.
 
-If a release needs something from you, the next session start says what, and keeps saying it until you confirm. Once it's done, tell Claude (antibody asks you to approve that), or run the `whats-new --seen` command the notice prints. Every release is listed in [CHANGELOG.md](CHANGELOG.md); "By hand" there is that step.
+Either way your data folder, settings and learned rules carry over.
+
+If a release needs something from you, the next session start says what, and keeps saying it until you confirm. If it needs nothing, antibody says nothing; `antibody whats-new`, from Claude, shows what the last update changed. Releases from before you installed antibody are never mentioned. Once it's done, tell Claude (antibody asks you to approve that), or run the `whats-new --seen` command the notice prints. Every release is listed in [CHANGELOG.md](CHANGELOG.md); "By hand" there is that step.
 
 <details>
 <summary>How the update check works</summary>
 
-Claude Code doesn't update plugins from marketplaces outside Anthropic's own, or light up the Update button for them, so antibody looks for a newer release itself: once a day, in its own process, a GET of `plugin.json` from GitHub. It tells you in up to 3 new sessions a day and never installs anything. From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off as **Network** below says.
+antibody looks for a newer release once a day, in its own process, with a GET of `plugin.json` from GitHub. It never installs anything. What it says depends on auto-update:
+
+- **Never turned on:** in one session a week at most, the newest release by then, the command that turns auto-update on, and the two commands to update by hand.
+- **Turned off by you,** or by one of the first two variables above: the same, with only the two commands. (The third turns this check off too.)
+- **On:** nothing, unless your install has stayed behind for a week. Then it says that auto-update doesn't seem to be working, with the two commands.
+
+From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off as **Network** below says.
 
 An old `Bash(node ".../<version>/bin/antibody.mjs" *)` permission entry from before 0.3.0 stops matching after an update; `Bash(antibody *)` replaces it, and `antibody permissions` lists any that are left so you can delete them.
 </details>
-
-#### Updates without asking (optional)
-
-Claude Code can install new antibody releases by itself. We recommend leaving this off: antibody's code runs on every tool call, and with auto-update a new release runs before you've read what changed. If you want it anyway, use `/plugin` → Marketplaces → antibody → Enable auto-update in the terminal UI, or add `"autoUpdate": true` to the antibody entry under `extraKnownMarketplaces` in `~/.claude/settings.json`:
-
-```json
-"extraKnownMarketplaces": {
-  "antibody": {
-    "source": { "source": "github", "repo": "MichaelLeeHobbs/antibody" },
-    "autoUpdate": true
-  }
-}
-```
-
-The new version loads in your next session. `DISABLE_AUTOUPDATER=1` or `DISABLE_UPDATES=1` turn plugin auto-update off too, unless you also set `FORCE_AUTOUPDATE_PLUGINS=1`.
 
 </details>
 
@@ -150,9 +155,9 @@ The new version loads in your next session. `DISABLE_AUTOUPDATER=1` or `DISABLE_
 `/antibody:setup` runs these for you.
 
 1. **`antibody init`** creates the data folder (`~/.claude/antibody`, or `$ANTIBODY_HOME`) and picks packs for your OS. Claude Code puts the plugin's `bin/` on PATH for its Bash tool, and some versions do the same for PowerShell. If the shell says `antibody` isn't found, or you're in your own terminal, use `node ~/.claude/plugins/cache/antibody/antibody/<version>/bin/antibody.mjs` in its place.
-2. **`antibody permissions`** lists what's missing: the permission entries for `~/.claude/settings.json` and the `@~/.claude/antibody/learned.md` line for `~/.claude/CLAUDE.md`. Add them by hand (merge the entries into your existing `allow` and `deny` lists), or run it again with `--apply`, in your own terminal, to back the files up and add them.
+2. **`antibody permissions`** (optional) lists what `--apply` would add: the permission entries for `~/.claude/settings.json` and the `@~/.claude/antibody/learned.md` line for `~/.claude/CLAUDE.md`. Add them by hand (merge the entries into your existing `allow` and `deny` lists), or run it again with `--apply`, in your own terminal, to back the files up and add them. That turns auto-update on too, unless you add `--no-auto-update`.
 3. **`antibody doctor`** checks the install.
-4. **Schedule the review daily** (see step 3 above). `antibody schedule` prints the command for your OS; it runs the `claude` CLI in Auto mode, which needs its own login. A daily run means a mistake Claude made today has a fix or a rule by tomorrow.
+4. **`antibody review --question`** asks once whether the review may run by itself; answer with `antibody review --auto on` or `--auto off`. To schedule it yourself instead, `antibody schedule` prints the command for your OS. Either way it runs the `claude` CLI in Auto mode, which needs its own login. A daily run means a mistake Claude made today has a fix or a rule by tomorrow.
 5. **`antibody share --question`** asks once whether antibody may ask you weekly to send a field report; answer with `antibody share --on` or `--off`, or not at all (see **Field reports** below). If you skip it, your first session start asks instead.
 
 </details>
@@ -319,8 +324,11 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `friction [--days N]`: what antibody itself cost your sessions (messages, refusals, forced turns and notes per 100 sessions), checks that what it prevents is still prevented, and what `learned.md` loads and where the issues it names still fail;
 - `archive`, `rotate`;
 - `export`, `schedule`;
+- `review --auto on|off` and `review --question`: whether the review may run by itself, and the one question about it (see "The review runs by itself");
 - `review --if-due`: start the review only when one is due (see "A machine nobody sits at");
-- `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, and `--seen` to confirm them;
+- `review --claim`: the first step of `/antibody:review`, which stops there when another review is running;
+- `auto-update on|off`: whether Claude Code installs new antibody versions by itself; yours to run, in your own terminal (see "Updating");
+- `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, or of the last update if it needed nothing from you, and `--seen` to confirm them;
 - `bug`: draft a bug report about antibody, and file it with `gh` (see below);
 - `share [--days N] [--out <file>]` and `share --submit <file> --as <login>`: draft a field report and send it (see "Field reports").
 - `share --on`, `share --off` and `share --question`: turn the weekly ask to send a field report on or off, and the one question whether to (see "When you are asked").
@@ -347,7 +355,7 @@ A field report tells antibody's maintainer how antibody works on your install, s
 
 antibody asks you once whether it may ask you each week: at the end of `/antibody:setup` on a new install, or, on an install that wasn't asked there (one set up before this question existed, or by hand), in one session start. Saying nothing is no, and you are not asked again, by that update or any later one. Nobody who hasn't said yes is asked anything else.
 
-- **Turn it on:** `antibody share --on` (or tell Claude yes). Only you can: antibody asks you to approve it, and refuses it in auto mode and in the modes that never prompt, giving you the command to run in your own terminal. The first weekly ask comes 7 days later, not in the next session.
+- **Turn it on:** `antibody share --on` (or tell Claude yes). Only you can: antibody asks you to approve it, and refuses it in auto mode and in the modes that never prompt, giving you the command to run in your own terminal. It does the same when a file edit, or a shell command that names both, sets `"share": true` in `config.json`; a change made inside a script file isn't seen. The first weekly ask comes 7 days later, not in the next session.
 - **Turn it off:** `antibody share --off` (or tell Claude to stop asking). It needs no approval in any mode.
 
 The setting is `"share": true` or `false` in `config.json`; without it you haven't answered, which counts as no. Once it is on, a new session (not a resume, a compaction or a clear, and not one started in the data folder, where the scheduled review runs) shows the ask when 7 days have passed since the last ask or the last report you sent, and the last 7 days hold something to report: a logged session and a failure, a rule hit other than a hint, or a crash of antibody's own. It names `/antibody:share` and leaves starting it to you. It shows in the first session of a day on up to three days, so a session nobody watches uses up a day and not the week, then not again until 7 days after the last of them. Ignoring it means not this week. Its characters show in `antibody friction` as `share-ask`. A data folder synced between machines carries `share` to each one while what antibody remembers about asking stays on each machine, so each machine can ask, and each report's title and numbers carry its own dates.
@@ -384,7 +392,7 @@ It is sent with `antibody share --submit <file> --as <login>` as a new public is
 - porting a local guard into data rules, when every check ports and replay shows no change it didn't ask for;
 - code patches to antibody's own files: guard logic no data rule can express, and helper scripts that agents call, kept in the data folder's `bin/`. A fix to a script anywhere else (`~/.claude/bin`, another plugin, a project) is listed as a repo fix for its owner, never patched. `antibody doctor` warns about helpers antibody's files still name in `~/.claude/bin` (`doctor --move-helpers` copies them over and repoints those names; the review runs it) and about any that name a script that isn't there.
 
-`learned.md` loads into every session, and into each subagent whose type loads `CLAUDE.md`, whether or not they touch what a line is about. So the review keeps it for knowledge with no trigger (a habit, a convention, a fact about the host) and turns every line that has one into a hint (see "Hints"): the line is the hint's message, the tool, command or input field it is about is the hint's `tools` and `match`, and the hint names the line's issue. What happens to the line:
+`learned.md` loads into every session, whether or not they touch what a line is about. So the review keeps it for knowledge with no trigger (a habit, a convention, a fact about the host) and turns every line that has one into a hint (see "Hints"): the line is the hint's message, the tool, command or input field it is about is the hint's `tools` and `match`, and the hint names the line's issue. What happens to the line:
 
 - it stays in `learned.md` while its hint is in shadow, where a hint delivers nothing;
 - it leaves in the same run that promotes the hint, and that run's review file lists it under "Hints". The promotion is recorded on the issue with `issue fix`, so the issue is watched from that day and failures from the shadow period don't count against the hint. The fix text stays the one the issue already holds, which is what a failure of that issue hands back (`antibody issue fix <id>` with no text keeps it); the hint's message is used only when the issue holds none. No hint is promoted until session starts have been logged for 10 days (`antibody friction --days 10` no longer says they are "logged only since" some time): before that the report could not compare the rates, and the line could never come back;
@@ -395,17 +403,28 @@ A shadow hint's hits are normal use, not mistakes, so the review promotes it whe
 
 A code patch is a file, `reviews/proposals/<date>-<n>.json`, that the review applies with `antibody apply <date> <n>`. It backs up each file it changes, applies the patch, runs `antibody test` and the patch's own checks (a helper patch must carry one that runs the script and checks its output), and puts the files back if either gets worse. A patch only replaces text it finds exactly once, so a file that changed since the review is refused, not patched in the wrong place. `--dry-run` only shows the diff, and `antibody apply` with no arguments lists the patches and which are applied.
 
-The review asks you only what needs your authority: a permission, security or settings change, a policy decision, or an edit outside antibody's files. A patch to anything else under `~/.claude` (CLAUDE.md, for one) asks you before it runs (in auto mode, Claude Code's own permission checks decide), and settings, installed plugins and the event log are never patched. Changes to a project repository aren't patches: they go to a session or a card in that project.
+The review asks you only what needs your authority: a permission, security or settings change, a policy decision, or an edit outside antibody's files. A patch to anything else under `~/.claude` (CLAUDE.md, for one) asks you before it runs (in auto mode, Claude Code's own permission checks decide), and settings, installed plugins, antibody's own `config.json` and the event log are never patched. Changes to a project repository aren't patches: they go to a session or a card in that project.
 
 Event text is treated strictly as data. If the data folder is a git repo, each run is one commit, so `git revert` undoes a bad run.
 
-Run it unattended in Auto mode, from the data folder: the desktop app's scheduled task set to Auto, or `claude -p "/antibody:review" --permission-mode auto`. Claude Code protects everything under `.claude`, the data folder included: allow rules don't approve writes there, and `default` or `acceptEdits` mode refuses every write an unattended run makes. Never use `bypassPermissions`: it approves everything no deny rule names, so nothing checks what the review runs. `antibody doctor` warns when the newest review run was refused writes to the data folder or couldn't sign in, or when an OS job runs the review in a mode that can't write. To keep the data folder outside `.claude`, set `ANTIBODY_HOME` for Claude Code and the scheduled job; antibody then also adds `Edit` allow entries for it.
+To schedule it yourself, run it in Auto mode, from the data folder: the desktop app's scheduled task set to Auto, or `claude -p "/antibody:review" --permission-mode auto`. Claude Code protects everything under `.claude`, the data folder included: allow rules don't approve writes there, and `default` or `acceptEdits` mode refuses every write an unattended run makes. Never use `bypassPermissions`: it approves everything no deny rule names, so nothing checks what the review runs. `antibody doctor` warns when the newest review run was refused writes to the data folder or couldn't sign in, or when an OS job runs the review in a mode that can't write. To keep the data folder outside `.claude`, set `ANTIBODY_HOME` for Claude Code and the scheduled job; antibody then also adds `Edit` allow entries for it.
+
+#### The review runs by itself
+
+`antibody review --auto on` lets a session start open the review in the background, hidden, as a Claude session of its own. Your session doesn't wait for it. It starts at most one a day, and only when one is due (the same test as `review --if-due` below). Its summary is in the data folder, under `reviews/`.
+
+- **It needs your yes, once.** The review uses your Claude usage and runs in Auto mode with nobody approving its steps. `/antibody:setup` asks, and an install that was never asked and has had no review for two days is asked in one session start. No answer means no. If a session runs `review --auto on` itself, or sets `"autoReview": true` in `config.json` with a file edit or a shell command that names both, antibody asks you first (in auto mode, Claude Code's own permission checks decide). A session can't switch that rule off. The rule reads what a call says, so a change made inside a script file isn't seen.
+- **It uses the login of the `claude` command in your terminal,** not the desktop app's. If you use an API key, a token or a gateway from your own environment or settings instead, so does the review. It leaves out every variable that the project you are in sets in its `.claude/settings.json` or `settings.local.json`, so one project's key or gateway never pays for or carries a review of all of them. A session in a project that sets `PATH` or antibody's data folder there, or whose settings file can't be read, starts none. If two reviews in a row write nothing, or one has been due for three days and none was written for any other reason, antibody tells you, and again each week while it lasts. `claude -p "hi"` in your own terminal shows whether the login works.
+- **Only one review runs at a time.** One you or your schedule started counts: a session start leaves it alone, and `/antibody:review` says so and stops when another began within the last two hours and hasn't written its summary. After two hours a review that was cut short no longer counts.
+- **Without an answer,** antibody reminds you in one session a week that the review hasn't run. After `antibody review --auto off` it doesn't. `"reviewReminder": false` in `config.json` turns off everything a session start says about reviews.
+
+The setting is `"autoReview": true` or `false` in `config.json`; without it you haven't answered. `antibody doctor` says which it is.
 
 #### A machine nobody sits at
 
 On a server that runs only headless `claude -p` jobs, and may be off when it has none:
 
-- **`antibody init --unattended`** sets `"unattended": true` in `config.json`, also on an install that exists. No session-start notice (what's new, a newer release, an overdue review, field reports) goes into a session, where it would end up in a job's output. `antibody doctor` reports them. Set it to `false` to get them back. A session is still asked to note a fix before it ends; `"noteCheck": false` turns that off.
+- **`antibody init --unattended`** sets `"unattended": true` in `config.json`, also on an install that exists. No session-start notice (what's new, a newer release, reviews, field reports) goes into a session, where it would end up in a job's output. `antibody doctor` reports them. Set it to `false` to get them back. A session is still asked to note a fix before it ends; `"noteCheck": false` turns that off.
 - **`antibody review --if-due`** starts the review only when one is due, and otherwise exits at once without starting Claude, so it costs no usage. Run it at the end of each job, from a boot script or from the cron line `antibody schedule` prints for Linux and macOS, which checks every hour. A review is due when the last one is a day old and there has been a new failure, stall, block or note since, or when it is a week old. A failure answered as `test` or `intended` doesn't count, and neither does anything a review did itself. A review that fails is tried again a day later. Don't stop the machine until the command ends. It exits with Claude's exit code, or 1 when the review wrote no file in `reviews/`. Inside a Claude session it only says whether a review is due.
 
 Once `review --if-due` has run on an install, days without a review are reported as a problem only when something new is waiting for one.
@@ -418,6 +437,7 @@ Once `review --if-due` has run on an install, days without a review are reported
 ### Safety model
 
 - antibody fails open: a broken rule or hook lets the call through. When antibody's own hook crashes, it logs an `error` event first, at most once a day for each distinct crash: the hook event, the tool's name, the error's name and code, its message with quoted strings, anything that looks like a path and long numbers cut out (only the error's name when the message quotes the hook's input or JSON it parsed), the line in antibody's own files where it happened (`lib/rules.mjs:311`), and antibody's version. Never the call's input, the working folder or anything the session wrote. `antibody doctor` warns about the crashes of the last 7 calendar days and names the newest and its event id, so `/antibody:bug` can report it, and `antibody friction` counts them; the review's report leaves them out. If the data folder's `state` folder can't be written, a crash is not recorded.
+- antibody approves one kind of call: exactly one plain `antibody note ...`, in Bash or PowerShell, whose only effect is a line in antibody's own log. The whole command must match a short list of harmless characters, so a second command, a pipe, a redirect, a variable or a substitution is never approved, not even as text inside the quotes, and neither is a note that asks to run outside the sandbox or in the background. A rule that refuses or asks still wins. Every other call keeps your normal permission prompts.
 - A rewrite returns `updatedInput` without a permission decision, so your normal permission rules and prompts still apply to the rewritten command.
 - Changes to the plugin itself, its log and local guards are caught by `core` rules (settings too, with the opt-in `protect-settings` pack), and so is a session running `antibody apply` on a patch that reaches outside antibody's own files. Plugin and log writes are refused in every mode; the others are asks, so in auto mode they warn and Claude Code's permission checks decide. That covers Bash and PowerShell writes as well as the Edit and Write tools, which permission deny rules alone don't. It's best effort against a determined model, and `doctor` checks the install.
 - Secrets matching common token patterns (the same list a bug draft uses; see "Reporting a problem with antibody") and your own `redact` patterns in `config.json` are removed before anything is logged. The log holds the calls that failed, ran long or met a rule, and the command or file path (never the output) of each Read or shell call with a large result. The event log stays local; keep it out of git (`init` writes a `.gitignore`).
@@ -455,6 +475,7 @@ On a clean branch cut from an up-to-date main, run `npm run release -- 0.4.0`. I
 
 - `warn` and `hint` rely on PreToolUse `additionalContext` reaching the model without a permission decision. The hook docs don't confirm this, so check it in your version.
 - A hint comes again after a compaction or `/clear` only if Claude Code runs a plugin's SessionStart hook with the source `compact` or `clear`. That has been tested against the hook, not yet in a real session.
+- The learned rules reach a session that has no import through the SessionStart hook's `additionalContext`, and a plain note is approved by the PreToolUse hook's `permissionDecision: "allow"`. Both were seen working in real CLI sessions on Windows, not yet in the desktop app. A subagent gets the learned rules only through the import, which `permissions --apply` adds, and only if its type loads `CLAUDE.md`.
 - Rules on Grep, Glob, Agent, Task and MCP tools rely on Claude Code running a plugin's pre-call hook for every tool its matcher names, inside subagents too. That has been tested against the hook, not yet in a real session.
 - Background-task ids are read from the Bash tool's response text, and the stop tool names checked are `TaskStop`, `KillShell` and `KillBash`. If your version words these differently, a stall is still logged, but without the command that hung. When a background task ended is read from the notice Claude Code puts in the session's transcript; if your version writes it differently, a call moved to the background keeps the time up to the move.
 - Whether a person will see an `ask` is read from the hook input's `permission_mode`. In `auto` an ask makes no decision and reaches the model as a warning (an ask rule with `person: true`, such as sending a field report, becomes a deny there too); in `bypassPermissions`, `dontAsk` or a mode antibody doesn't know, it becomes a deny. A Claude Code version that doesn't send the mode gets the plain `ask`.

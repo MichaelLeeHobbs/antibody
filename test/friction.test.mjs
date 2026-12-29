@@ -493,7 +493,7 @@ function drive(env, { sub = {}, spawned = false } = {}) {
   return { outs: outs.map(plain), said: all.filter((e) => e.kind === 'said').map((e) => [e.what, e.chars, e.agent_id]), all };
 }
 
-test('the agent type, a subagent start and learned.md change nothing a session is told', () => {
+test('the agent type, a subagent start and a learned.md that CLAUDE.md imports change nothing a session is told', () => {
   const home = () => {
     const h = tempHome();
     cli(h.env, 'init', '--packs', 'git-bash-windows');
@@ -505,6 +505,7 @@ test('the agent type, a subagent start and learned.md change nothing a session i
   const a = drive(before.env);
   const after = home();
   writeFileSync(join(after.env.ANTIBODY_HOME, 'learned.md'), LEARNED);
+  assert.equal(cli(after.env, 'permissions', '--apply').code, 0);
   const b = drive(after.env, { sub: { agent_type: 'Explore' }, spawned: true });
 
   // No Stop block: the run's one failure recovered, and its recovery prompt already asked.

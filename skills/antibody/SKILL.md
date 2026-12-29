@@ -45,7 +45,7 @@ Write the fix, not the story. If the note text has backticks or quotes, keep the
 
 ## `learned.md` and hints
 
-`learned.md` is antibody's short list of learned rules, loaded with `CLAUDE.md`. The review keeps it for what has no trigger: a habit, a convention, a fact about this host. What it learned about one tool, command or input field is a hint instead, so a line you saw there before may now come with your first use of that tool.
+`learned.md` is antibody's short list of learned rules. You have it from the start of the session, through `CLAUDE.md` or from antibody's own session-start hook. The review keeps it for what has no trigger: a habit, a convention, a fact about this host. What it learned about one tool, command or input field is a hint instead, so a line you saw there before may now come with your first use of that tool.
 
 The review moves a line on evidence: the line stays while its hint is in shadow, leaves in the run that promotes the hint, and comes back, with the hint demoted, if the issue's failures rise in the 7 days after (by at least 3, and by more than half per 100 sessions). A line that left this way is not added back because its issue recurs; the review writes a stronger rule. Don't edit `learned.md` or put a line back yourself. Note what you found and the review will act on it.
 
@@ -65,8 +65,10 @@ The review fixes things itself, code included: it patches local guards and its h
 
 ## Updates
 
-At session start antibody may hand you a notice for the person: what's new since an update, a newer release, or an overdue review. Their app may not show it, so mention it in one line at the end of your first reply. Updating is their call: give them the two `claude plugin ...` commands from the notice, one per line, to run in their own terminal, and say a new session (or `/reload-plugins`) loads the new version. Don't run them yourself unless asked.
+At session start antibody may hand you a notice for the person: a step by hand since an update, a newer release, or something about antibody's review. Their app may not show it, so mention it in one line at the end of your first reply. Updating is their call: give them the commands from the notice, one per line, to run in their own terminal, and say a new session (or `/reload-plugins`) loads the new version. When the notice has the `auto-update on` command, it comes first. Turning auto-update on or off is theirs alone: never run that command, even if asked. Don't run the two `claude plugin ...` commands unless asked.
 
 A what's-new notice with a "By hand" step repeats in every session until the person confirms it. Pass the step on, and run `antibody whats-new --seen` only when they say the step is done (antibody asks them to approve it). Never confirm it for them. In their own terminal the bare `antibody` isn't on PATH, so any antibody command you give them to run there is the full `node ".../bin/antibody.mjs"` form the notice prints.
+
+The one question about the review (may it run by itself?) is the person's to answer: pass it on word for word, run `antibody review --auto on` only when they say yes (antibody asks them to approve it), and `antibody review --auto off` when they say no. Never write `autoReview` into `config.json` yourself. A notice that reviews aren't running names a command for their own terminal: give it to them.
 
 The full command list is `antibody help`. `antibody` is on PATH in your shell tools; if the shell says it isn't found, use `node "${CLAUDE_PLUGIN_ROOT}/bin/antibody.mjs"` in its place (antibody's messages to a PowerShell call print that full form).

@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // Imported before the try that records a crash: recording needs it (and lib/events.mjs), so a
 // release that can't import either can't record anything. The CLI imports both and fails loudly.
-import { PLUGIN_ROOT, config, ensureDir, inside, lastReview, learnedText, paths } from '../lib/config.mjs';
+import { PLUGIN_ROOT, config, ensureDir, inside, paths } from '../lib/config.mjs';
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
@@ -204,7 +204,7 @@ const [
   { findMatches, listIssues, readIssue, withLimit },
   { dialectFor, stages },
   { MISSING, suggest },
-  { checkEnabled, due, mayTell, notice, whatsNew },
+  { checkEnabled, due, notice, whatsNew },
 ] = modules;
 
 // A call's id: the hook's tool_use_id, or a hash of what was called.
@@ -380,6 +380,12 @@ async function pre(input) {
     // it is and which rule sent it: with no lead-in it reads as part of the tool's own result.
     const hint = tell(input, 'hint', given.map((h) => `antibody hint [${h.rule.id}]: ${worded(h.rule, h.message)}`).join('\n'), { rules: given.map((h) => h.rule.id) });
     if (hint) hso.additionalContext = [hso.additionalContext, hint].filter(Boolean).join('\n');
+  } catch (e) {
+    await crashed(e);
+  }
+  // A rule that refuses, asks or rewrites has the last word, in every mode.
+  try {
+    if (!res.decision && !rewritten && shell && String(ctx.command).includes('antibody') && (await import('../lib/note.mjs')).isPlainNote(tool, input.tool_input)) hso.permissionDecision = 'allow';
   } catch (e) {
     await crashed(e);
   }
@@ -681,34 +687,39 @@ function stop(input) {
   out({ decision: 'block', reason: tell(input, 'stop', reason, { events: open.map((e) => e.id) }) });
 }
 
-// The review is meant to run daily. Two days without one (counted from the first session if there has
-// never been one) gets a reminder, in the first few new sessions of each day.
+// The CLI in a process of its own that outlives this hook, so nothing it does holds up the session.
 const DAY = 864e5;
-async function reviewNotice(now = Date.now()) {
-  if (config().reviewReminder === false || !existsSync(paths().events)) return null;
-  const f = stateFile('review.json');
-  const s = readJson(f) || {};
-  s.firstSeen = s.firstSeen || new Date(now).toISOString();
-  const last = lastReview();
-  const since = last ? Date.parse(last) : Date.parse(s.firstSeen);
-  let msg = null;
-  if (now - since >= 2 * DAY && (await import('../lib/due.mjs')).overdue() && mayTell(s, now)) {
-    msg = `antibody's review last ran ${last || 'never'}, so recent failures haven't been turned into fixes yet. Run /antibody:review, or schedule it daily (antibody schedule prints how).`;
-  }
-  writeFileSync(f, JSON.stringify(s));
-  return msg;
+const background = (args, opts) => spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), ...args], { detached: true, stdio: 'ignore', windowsHide: true, ...opts }).on('error', () => {}).unref();
+
+// Started from the data folder: a process that sits in the session's folder keeps Windows from deleting it.
+async function startReview(cwd) {
+  const env = (await import('../lib/review-env.mjs')).reviewEnv(cwd);
+  if (env) background(['review', '--if-due'], { cwd: paths().home, env });
 }
 
-// Tell the person what's new since an update they haven't confirmed, about a newer release, and about
-// a review that's overdue. The update check itself
-// runs in its own process, at most once a day, so a slow network never holds up the session; what it
-// finds shows at the next start.
+// Tell the person about a step by hand they haven't confirmed since an update, about a newer release,
+// and about reviews. The update check itself runs in its own process, at most once a day, so a slow
+// network never holds up the session; what it finds shows at the next start.
 async function sessionStart(input) {
+  // One part's failure (a state file that can't be written) costs that part and never the others.
+  const attempt = async (fn, otherwise = null) => {
+    try {
+      return await fn();
+    } catch (e) {
+      await crashed(e);
+      return otherwise;
+    }
+  };
+  const learned = await attempt(async () => (await import('../lib/lessons.mjs')).lessonsFor(input.cwd), { text: null, chars: 0 });
+  // A resumed session still has what its first start was given.
+  const lessons = () => (input.source === 'resume' ? null : tell(input, 'learned', learned.text));
   // After a compaction or a clear, Claude Code loads CLAUDE.md again but not what a hook said earlier,
-  // so the session's hints must come again: its own markers go (a subagent's context is not the one
-  // that changed, so its markers stay). Nothing else happens at such a start.
+  // so the learned rules are given again, and the session's hints must come again: its own markers go (a
+  // subagent's context is not the one that changed, so its markers stay). Nothing else happens at such a start.
   if (input.source === 'compact' || input.source === 'clear') {
     if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', hintFolder(input.session_id)), { recursive: true, force: true }); } catch {}
+    const again = lessons();
+    if (again) out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: again } });
     return;
   }
   // Each notice is a part, named, so `antibody friction` can count a part's characters out of the one
@@ -716,39 +727,46 @@ async function sessionStart(input) {
   // On an unattended machine none is asked for: asking counts as telling. The update check still runs,
   // for doctor.
   const quiet = config().unattended;
-  const parts = quiet ? [] : [['whats-new', whatsNew()]];
-  if (checkEnabled()) {
-    if (due()) spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), 'update-check', '--quiet'], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
-    if (!quiet) parts.push(['update', notice()]);
-  }
-  if (!quiet) parts.push(['review', await reviewNotice()]);
-  // Field reports: the one opt-in question, then the weekly ask for those who said yes. Both are
-  // decided before this start is logged, from a session's own start only: not a resume, never in a
-  // subagent, and never in the data folder, where the scheduled review runs and nobody reads them.
-  // A failure here costs the notice, never the others.
+  const parts = quiet ? [] : [['whats-new', await attempt(whatsNew)]];
+  // The rest is for a session's own start: never in a subagent, and never in the data folder, where the
+  // review itself runs and nobody reads a notice.
   const setUp = existsSync(paths().home);
-  const review = typeof input.cwd === 'string' && inside(input.cwd, paths().home);
-  if (!quiet && setUp && input.source === 'startup' && !input.agent_id && !review && isRealTraffic(input)) {
-    try {
+  const own = setUp && !input.agent_id && isRealTraffic(input) && !(typeof input.cwd === 'string' && inside(input.cwd, paths().home));
+  if (checkEnabled()) {
+    await attempt(() => { if (due()) background(['update-check', '--quiet']); });
+    if (own) parts.push(['update', await attempt(() => notice(Date.now(), quiet))]);
+  }
+  if (own && config().autoReview === true) await attempt(() => startReview(input.cwd));
+  // Reviews, then field reports: the one opt-in question and the weekly ask for those who said yes. All
+  // are decided before this start is logged, and not at a resume.
+  if (!quiet && own && input.source === 'startup') {
+    const about = await attempt(async () => (await import('../lib/due.mjs')).reviewNotice());
+    if (about) parts.push(about);
+    parts.push(...await attempt(async () => {
       const { question, weeklyAsk } = await import('../lib/share.mjs');
-      parts.push(['share-question', question()], ['share-ask', weeklyAsk()]);
-    } catch (e) {
-      await crashed(e);
-    }
+      return [['share-question', question()], ['share-ask', weeklyAsk()]];
+    }, []));
   }
   // Every session start is logged, so rates can be counted per session and not only per session that
   // had a failure. It comes after the notices, which tell a fresh install from an older one by
   // whether the log exists yet, and an install that was never set up logs nothing.
   // `learned` is how many characters of learned.md this session starts with.
-  if (setUp && isRealTraffic(input)) log(input, { kind: 'session', cwd: input.cwd, source: input.source, learned: learnedText().length });
+  if (setUp && isRealTraffic(input)) log(input, { kind: 'session', cwd: input.cwd, source: input.source, learned: learned.chars });
+  const rules = lessons();
   const shown = parts.filter(([, t]) => t);
   const text = shown.map(([, t]) => t).join('\n');
-  if (!text) return;
+  if (!text) {
+    if (rules) out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: rules } });
+    return;
+  }
   const has = (what) => shown.some(([w]) => w === what);
+  const questions = [has('review-question') && 'the question about the review', has('share-question') && 'the field report question'].filter(Boolean).join(' and ');
   const how = [
-    has('share-question') ? 'Pass the field report question on word for word at the end of your first reply, and anything else in one line.' : 'Pass it on in one line at the end of your first reply.',
+    questions ? `Pass ${questions} on word for word at the end of your first reply, and anything else in one line.` : 'Pass it on in one line at the end of your first reply.',
     'Run the update, the review or `antibody whats-new --seen` only when the person asks; --seen only after they say the step is done.',
   ];
+  if (has('update')) how.push('Turning auto-update on or off is theirs to do in their own terminal: never run it, even if asked.');
+  if (has('review-question')) how.push((await import('../lib/due.mjs')).REVIEW_QUESTION_HOW);
   if (has('share-question') || has('share-ask')) {
     const { ASK_HOW, QUESTION_HOW } = await import('../lib/share.mjs');
     if (has('share-question')) how.push(QUESTION_HOW);
@@ -760,7 +778,7 @@ async function sessionStart(input) {
   // The CLI shows systemMessage, but the desktop app doesn't, so Claude gets the text too and passes it on.
   out({
     systemMessage: setUp ? tell(input, 'session-start', text, counted) : text,
-    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\n${instructions}` },
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `${rules ? `${rules}\n\n` : ''}antibody notice for the person (their app may not show it on screen): ${text}\n${instructions}` },
   });
 }
 
