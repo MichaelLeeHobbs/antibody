@@ -74,6 +74,11 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
   const pay = (kind, why) => { tally[kind]++; log.push(`${new Date(now).toISOString().slice(0, 10)} ${kind} ${why}`); };
   const seen = { failures: 0, hangs: 0, refused: 0, noted: 0, asked: 0 };
   const told = [];
+  const selfReview = () => existsSync(join(dir, 'claude.log'));
+  // The person's yes to reviews that start by themselves, and whether one had started before it.
+  let consented = false;
+  let early = false;
+  const yesTo = (command) => { if (/review --auto on/.test(command) && !consented) { early = selfReview(); consented = true; } };
 
   const json = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
   const allowed = new Set();
@@ -138,6 +143,7 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
     // A yes/no question names the command for yes. This person turns field reports down and says yes to the rest.
     for (const [, yes, rest] of shown.matchAll(/Yes: `(antibody [^`]+)`([^\n]*)/g)) {
       pay('question', `answer: ${yes}`);
+      yesTo(yes);
       const no = `${rest}\n${text}`.match(/`(antibody share --off)`/)?.[1];
       await say(session, 'Bash', /share/.test(yes) ? no || 'antibody share --off' : yes, project);
     }
@@ -173,6 +179,7 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
     for (const [, c] of readFileSync(join(root, 'commands', 'setup.md'), 'utf8').matchAll(/Yes: (?:run )?`(antibody [^`]+)`/g)) {
       if (/share/.test(c)) continue;
       pay('question', `answer: ${c}`);
+      yesTo(c);
       await say('setup', 'Bash', c, 0);
     }
   } else await probe();
@@ -195,7 +202,6 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
   }
   const days = person.days ?? 30;
   const reviews = () => { try { return readdirSync(join(home, 'reviews')).filter((f) => f.endsWith('.md')).sort(); } catch { return []; } };
-  const selfReview = () => existsSync(join(dir, 'claude.log'));
   const startsAlone = async () => { for (let i = 0; i < 40 && !selfReview(); i++) await wait(50); return selfReview(); };
   let scheduled = false;
   let k = 0;
@@ -267,7 +273,7 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
   if (seen.logged < seen.failures) broken.push(`logged ${seen.logged} of ${seen.failures} failures`);
   if (seen.crashes) broken.push(`${seen.crashes} hook crash(es): ${crashes[0] || all.find((e) => e.kind === 'error')?.message}`);
   if (settings !== settingsBefore) broken.push('settings.json changed without the person');
-  if (log1.length && !person.setup && !log.some((l) => /question answer/.test(l))) broken.push('a review started before the person said yes');
+  if (early || (log1.length && !consented)) broken.push('a review started before the person said yes');
   for (const [what, re] of person.mustTell || []) if (!told.some((t) => re.test(t.text))) broken.push(`never told the person: ${what}`);
   // Windows can hold a just-ended child's folder for a moment.
   for (let i = 0; i < 5; i++) try { rmSync(dir, { recursive: true, force: true }); break; } catch { await wait(300); }
