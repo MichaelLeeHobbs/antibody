@@ -703,12 +703,16 @@ const startReview = () => background(['review', '--if-due'], { cwd: paths().home
 // and about reviews. The update check itself runs in its own process, at most once a day, so a slow
 // network never holds up the session; what it finds shows at the next start.
 async function sessionStart(input) {
-  let learned = { text: null, chars: 0 };
-  try {
-    learned = (await import('../lib/lessons.mjs')).lessonsFor(input.cwd);
-  } catch (e) {
-    await crashed(e);
-  }
+  // One part's failure (a state file that can't be written) costs that part and never the others.
+  const attempt = async (fn, otherwise = null) => {
+    try {
+      return await fn();
+    } catch (e) {
+      await crashed(e);
+      return otherwise;
+    }
+  };
+  const learned = await attempt(async () => (await import('../lib/lessons.mjs')).lessonsFor(input.cwd), { text: null, chars: 0 });
   // A resumed session still has what its first start was given.
   const lessons = () => (input.source === 'resume' ? null : tell(input, 'learned', learned.text));
   // After a compaction or a clear, Claude Code loads CLAUDE.md again but not what a hook said earlier,
@@ -725,33 +729,25 @@ async function sessionStart(input) {
   // On an unattended machine none is asked for: asking counts as telling. The update check still runs,
   // for doctor.
   const quiet = config().unattended;
-  const parts = quiet ? [] : [['whats-new', whatsNew()]];
+  const parts = quiet ? [] : [['whats-new', await attempt(whatsNew)]];
   // The rest is for a session's own start: never in a subagent, and never in the data folder, where the
   // review itself runs and nobody reads a notice.
   const setUp = existsSync(paths().home);
   const own = setUp && !input.agent_id && isRealTraffic(input) && !(typeof input.cwd === 'string' && inside(input.cwd, paths().home));
   if (checkEnabled()) {
-    if (due()) background(['update-check', '--quiet']);
-    if (!quiet && own) parts.push(['update', notice()]);
+    await attempt(() => { if (due()) background(['update-check', '--quiet']); });
+    if (!quiet && own) parts.push(['update', await attempt(notice)]);
   }
-  if (own && config().autoReview === true) startReview();
+  if (own && config().autoReview === true) await attempt(startReview);
   // Reviews, then field reports: the one opt-in question and the weekly ask for those who said yes. All
-  // are decided before this start is logged, and not at a resume. A failure here costs the notice,
-  // never the others.
+  // are decided before this start is logged, and not at a resume.
   if (!quiet && own && input.source === 'startup') {
-    try {
-      const { reviewNotice } = await import('../lib/due.mjs');
-      const about = reviewNotice();
-      if (about) parts.push(about);
-    } catch (e) {
-      await crashed(e);
-    }
-    try {
+    const about = await attempt(async () => (await import('../lib/due.mjs')).reviewNotice());
+    if (about) parts.push(about);
+    parts.push(...await attempt(async () => {
       const { question, weeklyAsk } = await import('../lib/share.mjs');
-      parts.push(['share-question', question()], ['share-ask', weeklyAsk()]);
-    } catch (e) {
-      await crashed(e);
-    }
+      return [['share-question', question()], ['share-ask', weeklyAsk()]];
+    }, []));
   }
   // Every session start is logged, so rates can be counted per session and not only per session that
   // had a failure. It comes after the notices, which tell a fresh install from an older one by

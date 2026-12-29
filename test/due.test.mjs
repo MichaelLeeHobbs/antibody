@@ -663,3 +663,24 @@ test('after a yes, a review wanted for three days that never got going is told w
   assert.equal(last.says(), '', 'the only session came within a day of the last review, when none starts');
   last.done();
 });
+
+test('a state file that cannot be written costs its own notice: the rules, the session event and the review still come', () => {
+  for (const [file, other] of [['update.json', /^$/], ['review.json', /99\.0\.0 is out/], ['share.json', /99\.0\.0 is out/]]) {
+    const m = settled();
+    const { env, spawned } = spied(m);
+    writeFileSync(join(m.home, 'learned.md'), '- List a folder first.\n');
+    const state = (f) => join(m.home, 'state', f);
+    patch(state('update.json'), { seenVersion: '99.0.0', latest: '99.0.0', checkedAt: ago(0) });
+    patch(state('review.json'), { asked: ago(30 * DAY) });
+    patch(join(m.home, 'config.json'), { autoReview: true });
+    // A folder in its place can't be written over on any system, by any user.
+    rmSync(state(file), { force: true });
+    mkdirSync(join(state(file), 'x'), { recursive: true });
+    const o = JSON.parse(start({ ...env, ANTIBODY_NO_UPDATE_CHECK: '' }) || '{}');
+    assert.match(o.hookSpecificOutput?.additionalContext ?? '', /List a folder first/, file);
+    assert.match(o.systemMessage ?? '', other, file);
+    assert.match(readFileSync(join(m.home, 'events.jsonl'), 'utf8'), /"kind":"session"/, file);
+    assert.ok(spawned().includes('review --if-due'), file);
+    m.done();
+  }
+});
