@@ -124,6 +124,18 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
     settingsBefore = existsSync(join(claude, 'settings.json')) ? readFileSync(join(claude, 'settings.json'), 'utf8') : null;
   };
 
+  // Claude Code's own auto-update for this marketplace, as its settings say. While it is on, a session
+  // after a release has the new version and the person did nothing.
+  const autoUpdates = () => json(join(claude, 'settings.json'))?.extraKnownMarketplaces?.antibody?.autoUpdate === true;
+  const turnOnUpdates = async () => {
+    pay('step', 'turn on auto-update in a terminal');
+    mkdirSync(join(claude, 'plugins'), { recursive: true });
+    writeFileSync(join(claude, 'plugins', 'known_marketplaces.json'), JSON.stringify({ antibody: { source: { source: 'github', repo: 'MichaelLeeHobbs/antibody' }, installLocation: root } }));
+    const r = await cli(['auto-update', 'on'], false);
+    if (r.code !== 0 || !autoUpdates()) crashes.push(`auto-update on did not turn it on: ${r.err}`);
+    settingsBefore = existsSync(join(claude, 'settings.json')) ? readFileSync(join(claude, 'settings.json'), 'utf8') : null;
+  };
+
   let handled = '';
   // What a start put in front of the person, and what they do about it.
   const start = async (session, project, { source = 'startup', headless = false } = {}) => {
@@ -133,6 +145,7 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
       mkdirSync(dirname(f), { recursive: true });
       writeFileSync(f, JSON.stringify({ ...(json(f) || {}), checkedAt: new Date(now).toISOString(), ...(latest ? { latest } : {}) }));
     }
+    if (latest && autoUpdates() && installed() !== latest) install(latest);
     const o = await hook({ hook_event_name: 'SessionStart', session_id: session, source });
     const text = [o.systemMessage, o.hookSpecificOutput?.additionalContext].filter(Boolean).join('\n');
     const shown = o.systemMessage || (/for the person/.test(text) ? text : '');
@@ -149,8 +162,11 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
     }
     if (person.updates !== 'never' && /is out \(you have/.test(shown) && latest && handled !== latest) {
       handled = latest;
-      pay('step', `update to ${latest}`);
-      install(latest);
+      if (/ auto-update on\b/.test(shown) && !autoUpdates()) await turnOnUpdates();
+      else {
+        pay('step', `update to ${latest}`);
+        install(latest);
+      }
     }
     if (/has a step for you/.test(shown)) {
       if (person.updates !== 'never') {
@@ -182,6 +198,7 @@ writeFileSync(${JSON.stringify(join(home, 'reviews'))} + '/' + day + '.md', '# r
       yesTo(c);
       await say('setup', 'Bash', c, 0);
     }
+    if (/ auto-update on\b/.test(readFileSync(join(root, 'commands', 'setup.md'), 'utf8')) && person.updates !== 'never') await turnOnUpdates();
   } else await probe();
 
   const LESSON = 'LESSON-MARK keep this in mind';
