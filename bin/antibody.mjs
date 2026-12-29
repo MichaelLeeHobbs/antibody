@@ -20,7 +20,7 @@ import { REFUSED_OFTEN, refusalRate, refusedOften } from '../lib/refused.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { REVIEW_COMMAND, canWrite, cronPath, ifDueCommand, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
-import { claimReview, claimRun, failingReviews, overdue, readRun, reviewDue, reviewQuestion, runReview, setAutoReview } from '../lib/due.mjs';
+import { claimReview, claimRun, failingReviews, overdue, readRun, reviewDue, reviewQuestion, runReview, setAutoReview, stuckDays } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, readState, refresh, seenVersion } from '../lib/update.mjs';
@@ -531,7 +531,9 @@ async function main() {
       else if (autoReview === false) say(`note  antibody doesn't run the review by itself (you said no); it runs when you start or schedule it (on: ${CLI} review --auto on)`);
       else say(`note  whether antibody may run the review by itself isn't answered, which counts as no: ${CLI} review --auto on or off`);
       if (missed) warn(`the last ${missed} reviews antibody started ended without writing one, so it isn't learning. The likely cause is the claude CLI's own login: run claude -p "hi" in a terminal to check, and sign in there with /login`);
-      else if (tried?.ok === false) warn(`the last review --if-due started (${String(tried.started).slice(0, 10)}) ended without writing its file, so it doesn't count; it's tried again a day after it started`);
+      const stuck = missed ? 0 : stuckDays();
+      if (stuck) warn(`a review has been due for ${stuck} days and none was written, so antibody isn't learning. To see what is wrong, run it in your own terminal: ${CLI} review --if-due`);
+      if (!missed && tried?.ok === false) warn(`the last review --if-due started (${String(tried.started).slice(0, 10)}) ended without writing its file, so it doesn't count; it's tried again a day after it started`);
       if (protectedData(p.home)) {
         const jobs = process.env.ANTIBODY_SCHEDULE_JOBS ? JSON.parse(process.env.ANTIBODY_SCHEDULE_JOBS) : registeredReviews();
         for (const job of jobs) {

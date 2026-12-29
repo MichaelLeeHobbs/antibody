@@ -617,3 +617,49 @@ test('the rule that asks before reviews run by themselves cannot be switched off
   }
   m.done();
 });
+
+test('after a yes, a review wanted for three days that never got going is told weekly, in one week with the failing ones, and by doctor', () => {
+  // The review is never started here, for whatever reason, so no attempt is recorded.
+  const stuck = (failed, sessions, { yes = 10 * DAY, ...opts } = {}) => {
+    const m = settled(opts);
+    const { env } = spied(m);
+    writeFileSync(join(m.home, 'config.json'), JSON.stringify({ autoReview: true }));
+    utimesSync(join(m.home, 'config.json'), new Date(Date.now() - yes), new Date(Date.now() - yes));
+    m.events({ kind: 'failure', ts: ago(failed) }, ...sessions.map((ms) => ({ kind: 'session', ts: ago(ms) })));
+    return { ...m, says: () => { const o = start(env); return o ? JSON.parse(o).systemMessage : ''; }, doctor: () => cli(env, 'doctor').out };
+  };
+  const TOLD = /review isn't running: one has been due for 4 days and none was written[\s\S]*\n  node ".*antibody\.mjs" review --if-due\n/;
+  const WARN = /WARN  a review has been due for 4 days and none was written/;
+
+  const m = stuck(4.5 * DAY, [4 * DAY, DAY]);
+  assert.match(m.says(), TOLD);
+  assert.equal(m.says(), '', 'once a week');
+  assert.match(m.doctor(), WARN);
+  m.notices({ failingToldAt: ago(6 * DAY) });
+  m.ran({ started: ago(HOUR), finished: ago(HOUR), ok: false, misses: 2 });
+  assert.equal(m.says(), '', 'the notice of failing reviews shares the week');
+  m.notices({ failingToldAt: ago(8 * DAY) });
+  const both = m.says();
+  assert.match(both, /the last 2 it started/, 'which says more');
+  assert.doesNotMatch(both, /has been due/);
+  m.reviewed(0);
+  assert.equal(m.says(), '');
+  assert.doesNotMatch(m.doctor(), /has been due/);
+  m.done();
+
+  for (const [why, ...args] of [
+    ['wanted for less than three days', 2.9 * DAY, [2.8 * DAY, DAY]],
+    ['no session since that could have started one: a long weekend', 4.5 * DAY, [5 * DAY]],
+    ['a session that began just now, whose review may be at work', 4.5 * DAY, [HOUR]],
+    ['the yes is new', 4.5 * DAY, [4 * DAY, DAY], { yes: HOUR }],
+  ]) {
+    const not = stuck(...args);
+    assert.equal(not.says(), '', why);
+    assert.doesNotMatch(not.doctor(), /has been due/, why);
+    not.done();
+  }
+  const last = stuck(4.5 * DAY, [4.4 * DAY]);
+  last.reviewed(5 * DAY);
+  assert.equal(last.says(), '', 'the only session came within a day of the last review, when none starts');
+  last.done();
+});
