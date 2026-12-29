@@ -20,7 +20,7 @@ process.on('exit', () => {
 export function tempHome() {
   const dir = mkdtempSync(join(tmpdir(), 'antibody-test-'));
   made.add(dir);
-  return { dir, env: { ...process.env, ANTIBODY_HOME: join(dir, 'antibody'), CLAUDE_CONFIG_DIR: join(dir, 'claude'), CLAUDE_PLUGIN_ROOT: ROOT, ANTIBODY_DRY_RUN: '', ANTIBODY_UPDATE_URL: 'http://127.0.0.1:9/plugin.json', ANTIBODY_NO_UPDATE_CHECK: '', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '', DISABLE_UPDATES: '', DISABLE_AUTOUPDATER: '', FORCE_AUTOUPDATE_PLUGINS: '', CLAUDE_CODE_PLUGIN_CACHE_DIR: '', ANTIBODY_SCHEDULE_JOBS: '[]' }, done: () => rmSync(dir, { recursive: true, force: true }) };
+  return { dir, env: { ...process.env, ANTIBODY_HOME: join(dir, 'antibody'), CLAUDE_CONFIG_DIR: join(dir, 'claude'), CLAUDE_PLUGIN_ROOT: ROOT, ANTIBODY_DRY_RUN: '', ANTIBODY_UPDATE_URL: 'http://127.0.0.1:9/plugin.json', ANTIBODY_NO_UPDATE_CHECK: '', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '', DISABLE_UPDATES: '', DISABLE_AUTOUPDATER: '', FORCE_AUTOUPDATE_PLUGINS: '', CLAUDE_CODE_ENTRYPOINT: '', CLAUDE_CODE_PLUGIN_CACHE_DIR: '', ANTIBODY_SCHEDULE_JOBS: '[]' }, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 // Runs fn on a Windows whose programs print what `printed` says ({ name: text }). Each is a real process

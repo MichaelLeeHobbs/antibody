@@ -114,9 +114,9 @@ Everything else, one click away.
 node "<plugin folder>/bin/antibody.mjs" auto-update on
 ```
 
-New versions then arrive by themselves, and one can run before you have read what changed. Claude Code looks for one in the minutes after a session starts, and your next session uses it. `auto-update off`, run the same way, turns it off again. The command sets `autoUpdate` on antibody's entry under `extraKnownMarketplaces` in `~/.claude/settings.json`, after a backup. You can use Claude Code's own switch instead: `/plugin` → Marketplaces → antibody. antibody can't turn it on for you: Claude Code leaves that to you or your admin.
+New versions then arrive by themselves, and one can run before you have read what changed. Claude Code looks for one in the minutes after a session starts, and your next session uses it. `auto-update off`, run the same way, turns it off again. The command sets `autoUpdate` on antibody's entry under `extraKnownMarketplaces` in `~/.claude/settings.json`, after a backup. It also sets `FORCE_AUTOUPDATE_PLUGINS=1` under `env` there, because the desktop app switches plugin updates off in its sessions. Any other marketplace you have on auto-update then updates in the desktop app as well. If you use only the terminal, Claude Code's own switch does the job too: `/plugin` → Marketplaces → antibody. antibody can't turn it on for you: Claude Code leaves that to you or your admin.
 
-`DISABLE_AUTOUPDATER=1`, `DISABLE_UPDATES=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns it off for every plugin, unless you also set `FORCE_AUTOUPDATE_PLUGINS=1`. `antibody doctor` says whether it is on.
+`DISABLE_AUTOUPDATER=1`, `DISABLE_UPDATES=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns it off for every plugin, unless `FORCE_AUTOUPDATE_PLUGINS=1` is set as well. If you have set one of the three yourself, in your settings or your terminal, the command leaves it in charge and says so. `antibody doctor` says whether it is on.
 
 **Or update by hand.** While auto-update is off, antibody says at a session start when a new release is out, once a week at most (the CLI shows it on screen; in the desktop app, Claude mentions it at the end of its first reply). To update, run these in your own terminal:
 

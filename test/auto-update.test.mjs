@@ -40,6 +40,8 @@ function install({ settings, known = { source: SOURCE, installLocation: '/x' } }
     },
   };
 }
+const FORCED = { FORCE_AUTOUPDATE_PLUGINS: '1' };
+const DESKTOP = { CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', DISABLE_AUTOUPDATER: '1' };
 const entry = (autoUpdate, more = {}) => ({ extraKnownMarketplaces: { antibody: { source: SOURCE, ...more, ...(autoUpdate === undefined ? {} : { autoUpdate }) } } });
 
 test('auto-update on writes the setting beside what is there, after a backup, and off sets it to false', () => {
@@ -47,13 +49,38 @@ test('auto-update on writes the setting beside what is there, after a backup, an
   const on = cli(h.env, 'auto-update', 'on');
   assert.equal(on.code, 0, on.err);
   assert.match(on.out, /Backed up to .*settings\.json\.antibody-backup-[\s\S]*one can run before you have read what changed[\s\S]*Off again: node ".*" auto-update off/);
-  assert.deepEqual(h.read(), { model: 'm', extraKnownMarketplaces: { mine: { source: { source: 'directory', path: '/m' } }, antibody: { source: SOURCE, autoUpdate: true } } });
+  assert.deepEqual(h.read(), { model: 'm', extraKnownMarketplaces: { mine: { source: { source: 'directory', path: '/m' } }, antibody: { source: SOURCE, autoUpdate: true } }, env: FORCED });
+  assert.match(on.out, /FORCE_AUTOUPDATE_PLUGINS=1 there too.*Any other marketplace/);
   assert.match(cli(h.env, 'auto-update', 'on').out, /already\. Nothing changed/);
   assert.equal(h.backups(), 1);
   assert.equal(cli(h.env, 'auto-update', 'off').code, 0);
   assert.equal(h.read().extraKnownMarketplaces.antibody.autoUpdate, false);
   assert.equal(h.read().model, 'm');
+  assert.equal(h.read().env, undefined, 'what it added is gone');
   h.done();
+});
+
+test('the variable the desktop app needs: added beside others, taken out only when antibody added it, never over a switch of the person\'s own', () => {
+  const h = install({ settings: { env: { A: '1' } } });
+  cli(h.env, 'auto-update', 'on');
+  assert.deepEqual(h.read().env, { A: '1', ...FORCED });
+  cli(h.env, 'auto-update', 'off');
+  assert.deepEqual(h.read().env, { A: '1' });
+  h.done();
+  const theirs = install({ settings: { env: FORCED } });
+  for (const c of ['on', 'off']) cli(theirs.env, 'auto-update', c);
+  assert.deepEqual(theirs.read().env, FORCED);
+  theirs.done();
+  for (const [settings, env] of [[{ env: { DISABLE_AUTOUPDATER: '1' } }, {}], [{}, { DISABLE_UPDATES: '1' }], [{ env: { DISABLE_AUTOUPDATER: '1' } }, DESKTOP]]) {
+    const own = install({ settings });
+    assert.match(cli({ ...own.env, ...env }, 'auto-update', 'on').out, /But DISABLE_\w+ is set/);
+    assert.equal(own.read().env?.FORCE_AUTOUPDATE_PLUGINS, undefined);
+    own.done();
+  }
+  const toggled = install({ known: { source: SOURCE, autoUpdate: true } });
+  assert.doesNotMatch(cli(toggled.env, 'auto-update', 'on').out, /already/);
+  assert.deepEqual(toggled.read().env, FORCED);
+  toggled.done();
 });
 
 test('auto-update on keeps the fields of an entry that exists, and makes a settings file where there is none', () => {
@@ -64,7 +91,7 @@ test('auto-update on keeps the fields of an entry that exists, and makes a setti
   h.done();
   const fresh = install();
   assert.equal(cli(fresh.env, 'auto-update', 'on').code, 0);
-  assert.deepEqual(fresh.read(), entry(true));
+  assert.deepEqual(fresh.read(), { ...entry(true), env: FORCED });
   fresh.done();
 });
 
@@ -119,7 +146,7 @@ test('permissions --apply turns it on and says so first, unless told not to or t
 });
 
 test('whether it is on: the person\'s settings, else what /plugin wrote, else off; and a variable can turn it off', (t) => {
-  const names = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR', 'DISABLE_UPDATES', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'FORCE_AUTOUPDATE_PLUGINS'];
+  const names = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR', 'DISABLE_UPDATES', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'FORCE_AUTOUPDATE_PLUGINS', 'CLAUDE_CODE_ENTRYPOINT'];
   const before = Object.fromEntries(names.map((k) => [k, process.env[k]]));
   t.after(() => { for (const k of names) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; });
   const toggled = (autoUpdate) => ({ source: SOURCE, autoUpdate });
@@ -132,6 +159,9 @@ test('whether it is on: the person\'s settings, else what /plugin wrote, else of
       ['off', { settings: entry(true) }, { [k]: '1' }], ['on', { settings: entry(true) }, { [k]: '1', FORCE_AUTOUPDATE_PLUGINS: '1' }], ['off', { settings: { ...entry(true), env: { [k]: '1' } } }],
     ]),
     ['off', { settings: entry(true) }, { DISABLE_UPDATES: '1', FORCE_AUTOUPDATE_PLUGINS: '0' }],
+    // In the desktop app: still off until the command adds what the app needs, unless the person chose off.
+    ['unset', {}, DESKTOP], ['unset', { known: toggled(true) }, DESKTOP], ['on', { settings: { ...entry(true), env: FORCED } }, DESKTOP],
+    ['off', { settings: entry(false) }, DESKTOP], ['off', { settings: { ...entry(true), env: { DISABLE_AUTOUPDATER: '1' } } }, DESKTOP], ['off', { settings: entry(true) }, { ...DESKTOP, DISABLE_UPDATES: '1' }],
   ]) {
     const h = install(opts);
     for (const k of names) delete process.env[k];

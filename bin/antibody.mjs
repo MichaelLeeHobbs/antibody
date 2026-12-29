@@ -23,7 +23,7 @@ import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, S
 import { claimReview, claimRun, failingReviews, overdue, readRun, reviewAtWork, reviewDue, reviewQuestion, runReview, setAutoReview, stuckDays } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
-import { NOT_KNOWN, autoUpdate, autoUpdateChoice, updatesBlockedBy, withAutoUpdate } from '../lib/auto-update.mjs';
+import { FORCE_SAID, NOT_KNOWN, autoUpdate, autoUpdateChoice, recordForce, updatesBlockedBy, withAutoUpdate } from '../lib/auto-update.mjs';
 import { backUp, readSettings, saveSettings, settingsFile } from '../lib/settings.mjs';
 import { CONFIRM, REPO, TRADE_OFF, TURN_ON, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, outNow, readState, refresh, seenVersion } from '../lib/update.mjs';
 
@@ -420,12 +420,15 @@ async function main() {
       } catch (e) {
         fail(e.message);
       }
-      if (autoUpdateChoice(settings) === on) say(`Auto-update is ${answer} for antibody already. Nothing changed.`);
+      const force = on && next?.env !== settings.env;
+      if (autoUpdateChoice(settings) === on && !force) say(`Auto-update is ${answer} for antibody already. Nothing changed.`);
       else {
         if (!next) fail(NOT_KNOWN);
         const backup = saveSettings(file, next);
+        recordForce(settings, next);
         if (backup) say(`Backed up to ${backup}`);
         say(`Auto-update is ${answer} for antibody now (${file}). ${on ? `${TRADE_OFF} Off again: ${CLI} auto-update off` : `antibody says when a new version is out. On again: ${TURN_ON}`}`);
+        if (force) say(FORCE_SAID);
       }
       const by = on && updatesBlockedBy(settings);
       if (by) say(`But ${by} is set, which keeps Claude Code from updating any plugin by itself. Unset it, or set FORCE_AUTOUPDATE_PLUGINS=1.`);
@@ -464,7 +467,7 @@ async function main() {
       let updating = null;
       if (auto && autoUpdateChoice(settings) === undefined) {
         try { updating = withAutoUpdate(settings, true); } catch (e) { fail(e.message); }
-        say(updating ? `  + auto-update for antibody. ${TRADE_OFF} To leave it out: --no-auto-update` : 'Auto-update stays as it is: Claude Code lists no marketplace named antibody here.');
+        say(updating ? `  + auto-update for antibody. ${TRADE_OFF} To leave it out: --no-auto-update${updating.env !== settings.env ? `\n    ${FORCE_SAID}` : ''}` : 'Auto-update stays as it is: Claude Code lists no marketplace named antibody here.');
       }
       if (stale.length) {
         say('These entries name one plugin version\'s path and stop matching after an update. "Bash(antibody *)" covers them; remove them by hand if you like:');
@@ -481,6 +484,7 @@ async function main() {
         if (n) next.permissions = { ...perms };
         for (const k of ['allow', 'deny']) if (add[k].length) next.permissions[k] = [...(perms[k] || []), ...add[k]];
         backedUp(saveSettings(file, next));
+        if (updating) recordForce(settings, next);
         if (n) say(`Added ${n} ${n === 1 ? 'entry' : 'entries'} to ${file}.`);
         if (updating) say(`Turned auto-update on for antibody in ${file}. Off again: ${CLI} auto-update off`);
       }
