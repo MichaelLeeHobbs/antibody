@@ -2,9 +2,9 @@
 // antibody's command line. Run with no arguments for the list of commands.
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, paths, pluginDisabled, readUserConfig, updateUserConfig, writeWhole } from '../lib/config.mjs';
+import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, learnedText, paths, pluginDisabled, readUserConfig, updateUserConfig, writeWhole } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, dismissedBy, isEventId, noteType, notesByTarget, parseNote, printedBy, readEvents, redact, scrub, signature } from '../lib/events.mjs';
 import { count as counted, crashes, friction, num } from '../lib/friction.mjs';
@@ -14,6 +14,7 @@ import { STATUS_DAYS, createIssue, findMatches, formatIssue, hasMatcher, limitPr
 import { SHELL_TOOLS, compile, lint, loadRules, testRule, verdictOf, vet, STATES } from '../lib/rules.mjs';
 import { MANIFEST, readManifest, sameFiles, verifyFiles } from '../lib/manifest.mjs';
 import { describe as describeOverlap, overlaps } from '../lib/overlaps.mjs';
+import { importsLearned, lessonLines } from '../lib/lessons.mjs';
 import { portGuard } from '../lib/port.mjs';
 import { REFUSED_OFTEN, refusalRate, refusedOften } from '../lib/refused.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
@@ -348,7 +349,8 @@ function permissionEntries() {
 }
 
 // The CLAUDE.md line that loads learned.md into every session. Any @-import of antibody's learned.md counts.
-const importLine = () => `@${tildeHome()}/learned.md`;
+// Claude Code reads ~ there as the home folder, so a config folder elsewhere needs the full path.
+const importLine = () => `@${claudeDir() === join(homedir(), '.claude') ? tildeHome() : paths().home.replace(/\\/g, '/')}/learned.md`;
 const hasImport = (text) => text.split('\n').some((l) => l.trim() === importLine() || /^@\S*[\\/]antibody[\\/]learned\.md$/.test(l.trim()));
 
 // Entries an older init printed that name one plugin version's path; they stop matching after an update.
@@ -375,17 +377,18 @@ async function main() {
       if (!readState().seenVersion) markSeen(seenVersion());
       const gi = join(p.home, '.gitignore');
       if (!existsSync(gi)) writeFileSync(gi, 'events*.jsonl\nstate/\n');
-      // Short on purpose: the result, then the one step that is the person's. `permissions` lists the
-      // entries for anyone who wants to see them or add them by hand.
+      // Short on purpose: the result, then the one command that is the person's to run if they want it.
+      // `permissions` lists the entries for anyone who wants to see them or add them by hand.
       say(`Data folder ready: ${p.home} (packs: ${config().packs.join(', ')})`);
       if (quiet) say(`Unattended: sessions get no notices from antibody; to see them: ${CLI} doctor`);
       say('');
-      say('One step left. Run this in your own terminal (PowerShell, cmd or bash), not in Claude:');
+      say('Nothing else to do: sessions get the learned rules, and their notes need no approval. Optional, in your own terminal:');
       say('');
       say(`  ${CLI} permissions --apply`);
       say('');
-      say('It backs up ~/.claude/settings.json and ~/.claude/CLAUDE.md, then adds antibody\'s permission entries');
-      say('and the line that loads its learned rules. A Claude session never edits its own settings.');
+      say('It backs up ~/.claude/settings.json and ~/.claude/CLAUDE.md, then adds deny entries that keep sessions out of your');
+      say('settings and antibody\'s log and guards, lets every `antibody` command run unasked, and loads the learned rules in');
+      say('subagents too. A Claude session never edits its own settings.');
       return;
     }
 
@@ -405,7 +408,7 @@ async function main() {
         add[k] = want[k].filter((e) => !(perms[k] || []).includes(e));
       }
       const stale = [...(perms.allow || []), ...(perms.deny || [])].filter(pinned);
-      // The same human step adds the learned-rules line to CLAUDE.md, so setup has nothing to ask.
+      // The same step adds the learned-rules line to CLAUDE.md, which reaches subagents; the hook's doesn't.
       const md = join(claudeDir(), 'CLAUDE.md');
       const mdText = existsSync(md) ? readText(md) : '';
       const needImport = !hasImport(mdText);
@@ -508,6 +511,8 @@ async function main() {
       const untested = rules.filter((r) => !(r.cases?.fire || []).length);
       if (untested.length) say(`note  rules with no cases: ${untested.map((r) => r.id).join(', ')}`);
       if (pluginDisabled()) bad('the antibody plugin is disabled in settings.json (enabledPlugins)');
+      const lessons = lessonLines(learnedText()).length;
+      ok(`${lessons} learned rule(s), loaded by ${importsLearned() ? 'your CLAUDE.md' : 'the hook at each session start'}; a plain antibody note needs no approval`);
       const last = lastReview();
       const late = !last || Date.now() - Date.parse(last) >= 2 * 864e5;
       if (late && !overdue()) ok(last ? `the review last ran ${last}, with nothing new since` : 'no review has run, and nothing needs one yet');

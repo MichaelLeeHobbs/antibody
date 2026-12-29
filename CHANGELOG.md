@@ -16,6 +16,10 @@ Claude Code notices an update only when the version changes, so every release bu
   - **The reminder that the review hasn't run shows in one session a week,** not three a day, and not at all once you have answered.
   - **If two reviews in a row write nothing, antibody says so,** with the likely cause (the `claude` command's own login) and what to run, then weekly while it lasts. `antibody doctor` says it too, and which of the three answers is set.
   - `/antibody:setup` no longer explains scheduling. `antibody schedule` still does, for anyone who prefers it.
+- **Setup needs no step in a terminal.** `permissions --apply` was needed for two things the hook now does itself:
+  - **Every session gets the learned rules.** When no `CLAUDE.md` imports `learned.md`, the session-start hook hands Claude its text, and again after a compaction or `/clear`. With the import in place it says nothing, so they never load twice.
+  - **A plain note needs no approval.** A call that is exactly one `antibody note ...`, in Bash or PowerShell, is approved. Anything more (a second command, a pipe, a redirect, a variable, a substitution, or their characters inside the quotes) goes through your normal permission prompts, and any rule that refuses or asks still wins. It is the only call antibody ever approves.
+  - **`permissions --apply` is now an optional extra.** It adds the deny entries for your settings and antibody's own files, lets every `antibody` command run unasked, and adds the import, which also reaches subagents. With `CLAUDE_CONFIG_DIR` set it now writes the import with its full path; the old line named a file Claude Code didn't find there.
 - **A new install is no longer told about releases it never had.** Someone who installed antibody and skipped `/antibody:setup` was told at every session start to do steps from releases older than their install. antibody now records the version it began with at its first event. An install from before that is dated by the oldest event in its log, and is still told about each release from that day on.
 
 By hand: nothing.

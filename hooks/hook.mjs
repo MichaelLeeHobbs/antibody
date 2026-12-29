@@ -7,7 +7,7 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 // Imported before the try that records a crash: recording needs it (and lib/events.mjs), so a
 // release that can't import either can't record anything. The CLI imports both and fails loudly.
-import { PLUGIN_ROOT, config, ensureDir, inside, learnedText, paths } from '../lib/config.mjs';
+import { PLUGIN_ROOT, config, ensureDir, inside, paths } from '../lib/config.mjs';
 
 const SHELLS = new Set(['Bash', 'PowerShell']);
 const STOPPERS = new Set(['TaskStop', 'KillShell', 'KillBash']);
@@ -383,6 +383,12 @@ async function pre(input) {
   } catch (e) {
     await crashed(e);
   }
+  // A rule that refuses, asks or rewrites has the last word, in every mode.
+  try {
+    if (!res.decision && !rewritten && shell && String(ctx.command).includes('antibody') && (await import('../lib/note.mjs')).isPlainNote(tool, input.tool_input)) hso.permissionDecision = 'allow';
+  } catch (e) {
+    await crashed(e);
+  }
   if (Object.keys(hso).length > 1) out({ hookSpecificOutput: hso });
 }
 
@@ -697,11 +703,21 @@ const startReview = () => background(['review', '--if-due'], { cwd: paths().home
 // reviews. The update check itself runs in its own process, at most once a day, so a slow network never holds up the session; what it
 // finds shows at the next start.
 async function sessionStart(input) {
+  let learned = { text: null, chars: 0 };
+  try {
+    learned = (await import('../lib/lessons.mjs')).lessonsFor(input.cwd);
+  } catch (e) {
+    await crashed(e);
+  }
+  // A resumed session still has what its first start was given.
+  const lessons = () => (input.source === 'resume' ? null : tell(input, 'learned', learned.text));
   // After a compaction or a clear, Claude Code loads CLAUDE.md again but not what a hook said earlier,
-  // so the session's hints must come again: its own markers go (a subagent's context is not the one
-  // that changed, so its markers stay). Nothing else happens at such a start.
+  // so the learned rules are given again, and the session's hints must come again: its own markers go (a
+  // subagent's context is not the one that changed, so its markers stay). Nothing else happens at such a start.
   if (input.source === 'compact' || input.source === 'clear') {
     if (isRealTraffic(input)) try { rmSync(join(paths().state, 'hints', hintFolder(input.session_id)), { recursive: true, force: true }); } catch {}
+    const again = lessons();
+    if (again) out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: again } });
     return;
   }
   // Each notice is a part, named, so `antibody friction` can count a part's characters out of the one
@@ -741,10 +757,14 @@ async function sessionStart(input) {
   // had a failure. It comes after the notices, which tell a fresh install from an older one by
   // whether the log exists yet, and an install that was never set up logs nothing.
   // `learned` is how many characters of learned.md this session starts with.
-  if (setUp && isRealTraffic(input)) log(input, { kind: 'session', cwd: input.cwd, source: input.source, learned: learnedText().length });
+  if (setUp && isRealTraffic(input)) log(input, { kind: 'session', cwd: input.cwd, source: input.source, learned: learned.chars });
+  const rules = lessons();
   const shown = parts.filter(([, t]) => t);
   const text = shown.map(([, t]) => t).join('\n');
-  if (!text) return;
+  if (!text) {
+    if (rules) out({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: rules } });
+    return;
+  }
   const has = (what) => shown.some(([w]) => w === what);
   const questions = [has('review-question') && 'the question about the review', has('share-question') && 'the field report question'].filter(Boolean).join(' and ');
   const how = [
@@ -763,7 +783,7 @@ async function sessionStart(input) {
   // The CLI shows systemMessage, but the desktop app doesn't, so Claude gets the text too and passes it on.
   out({
     systemMessage: setUp ? tell(input, 'session-start', text, counted) : text,
-    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `antibody notice for the person (their app may not show it on screen): ${text}\n${instructions}` },
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: `${rules ? `${rules}\n\n` : ''}antibody notice for the person (their app may not show it on screen): ${text}\n${instructions}` },
   });
 }
 

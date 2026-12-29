@@ -11,7 +11,7 @@ test('init, doctor and test on a fresh install', () => {
   const init = cli(h.env, 'init', '--packs', 'git-bash-windows,windows-orphans');
   assert.equal(init.code, 0, init.err);
   assert.match(init.out, /packs: core, git-bash-windows, windows-orphans\)/);
-  assert.match(init.out, /^  node ".*antibody\.mjs" permissions --apply$/m, 'the one command for the person, on its own line');
+  assert.match(init.out, /Nothing else to do[\s\S]*Optional[\s\S]*^  node ".*antibody\.mjs" permissions --apply$/m, 'the one optional command for the person, on its own line');
   assert.match(init.out, /settings\.json and ~\/\.claude\/CLAUDE\.md/, 'says what that command changes');
   assert.doesNotMatch(init.out, /"deny"/, 'no JSON block: permissions lists the entries');
   assert.doesNotMatch(init.out, /&&/, 'nothing that breaks in Windows PowerShell 5.1');
