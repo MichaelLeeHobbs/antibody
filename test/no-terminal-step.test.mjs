@@ -204,6 +204,19 @@ test('with a config folder that is not ~/.claude, permissions --apply writes a p
   h.done();
 });
 
+test('permissions --apply writes a path that holds a space the way Claude Code reads one', () => {
+  const h = tempHome();
+  const env = { ...h.env, ANTIBODY_NO_UPDATE_CHECK: '1', ANTIBODY_HOME: '', CLAUDE_CONFIG_DIR: join(h.dir, 'my config dir') };
+  assert.equal(cli(env, 'init', '--packs', '').code, 0);
+  for (const c of [['share', '--off'], ['review', '--auto', 'off']]) cli(env, ...c);
+  writeFileSync(join(env.CLAUDE_CONFIG_DIR, 'antibody', 'learned.md'), RULES);
+  assert.equal(cli(env, 'permissions', '--apply').code, 0);
+  assert.match(readFileSync(join(env.CLAUDE_CONFIG_DIR, 'CLAUDE.md'), 'utf8'), /^@.*\/my\\ config\\ dir\/antibody\/learned\.md\n$/);
+  assert.equal(given(env), null, 'so the import counts, and the rules load once');
+  assert.doesNotMatch(cli(env, 'permissions').out, /learned\.md/, 'and is not added again');
+  h.done();
+});
+
 test('the hook never writes to settings.json or CLAUDE.md, and doctor says how the rules load', () => {
   const h = install();
   start(h.env);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -51,6 +51,19 @@ test('update-check reads the latest version and says what to run', async () => {
     server.close();
     h.done();
   }
+});
+
+test('state/update.json is replaced whole, so a reader never sees half of one', () => {
+  const h = tempHome();
+  writeState(h, { seenVersion: '0.1.0' });
+  const file = join(h.env.ANTIBODY_HOME, 'state', 'update.json');
+  const kept = join(h.dir, 'as-it-was.json');
+  linkSync(file, kept);
+  assert.equal(cli(h.env, 'whats-new', '--seen').code, 0);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).seenVersion, VERSION);
+  assert.equal(JSON.parse(readFileSync(kept, 'utf8')).seenVersion, '0.1.0', 'the old file was not written into');
+  assert.deepEqual(readdirSync(join(h.env.ANTIBODY_HOME, 'state')), ['update.json'], 'and nothing is left beside it');
+  h.done();
 });
 
 test('an update check in flight keeps a confirmation written meanwhile', async () => {

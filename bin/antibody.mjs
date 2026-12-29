@@ -20,7 +20,7 @@ import { REFUSED_OFTEN, refusalRate, refusedOften } from '../lib/refused.mjs';
 import { holdsBack, judged, replayRule, shellCalls } from '../lib/transcripts.mjs';
 import { REVIEW_COMMAND, canWrite, cronPath, ifDueCommand, modeOf, protectedData, registeredReviews, reviewRuns, settingsMode } from '../lib/schedule.mjs';
 import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, SENT, SPAN_OPEN, THANKS, WRITTEN, WRONG_AS, parseDraft, question, recordSent, rescrubbed, reportTitle, sendCommand, setShare, shareDraft, shippedPacks, spansClosed } from '../lib/share.mjs';
-import { claimReview, claimRun, failingReviews, overdue, readRun, reviewDue, reviewQuestion, runReview, setAutoReview, stuckDays } from '../lib/due.mjs';
+import { claimReview, claimRun, failingReviews, overdue, readRun, reviewAtWork, reviewDue, reviewQuestion, runReview, setAutoReview, stuckDays } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
 import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, readState, refresh, seenVersion } from '../lib/update.mjs';
@@ -352,8 +352,9 @@ function permissionEntries() {
 }
 
 // The CLAUDE.md line that loads learned.md into every session. Any @-import of antibody's learned.md counts.
-// Claude Code reads ~ there as the home folder, so a config folder elsewhere needs the full path.
-const importLine = () => `@${claudeDir() === join(homedir(), '.claude') ? tildeHome() : paths().home.replace(/\\/g, '/')}/learned.md`;
+// Claude Code reads ~ there as the home folder, so a config folder elsewhere needs the full path. An import
+// ends at a space unless a backslash is in front of it.
+const importLine = () => `@${(claudeDir() === join(homedir(), '.claude') ? tildeHome() : paths().home.replace(/\\/g, '/')).replace(/ /g, '\\ ')}/learned.md`;
 const hasImport = (text) => text.split('\n').some((l) => l.trim() === importLine() || /^@\S*[\\/]antibody[\\/]learned\.md$/.test(l.trim()));
 
 // Entries an older init printed that name one plugin version's path; they stop matching after an update.
@@ -526,14 +527,17 @@ async function main() {
       const warn = (s) => say(`WARN  ${s}`);
       const tried = readRun();
       const { autoReview } = config();
-      const missed = failingReviews();
+      // The review runs doctor first, and how the ones before it ended says nothing about this one.
+      const busy = reviewAtWork();
+      const missed = busy ? 0 : failingReviews();
       if (autoReview === true) ok(`antibody runs the review by itself: a session start opens it in the background when one is due (off: ${CLI} review --auto off)`);
       else if (autoReview === false) say(`note  antibody doesn't run the review by itself (you said no); it runs when you start or schedule it (on: ${CLI} review --auto on)`);
       else say(`note  whether antibody may run the review by itself isn't answered, which counts as no: ${CLI} review --auto on or off`);
+      if (busy) ok(`a review is running now (started ${busy})`);
       if (missed) warn(`the last ${missed} reviews antibody started ended without writing one, so it isn't learning. The likely cause is the claude CLI's own login: run claude -p "hi" in a terminal to check, and sign in there with /login`);
-      const stuck = missed ? 0 : stuckDays();
+      const stuck = missed || busy ? 0 : stuckDays();
       if (stuck) warn(`a review has been due for ${stuck} days and none was written, so antibody isn't learning. To see what is wrong, run it in your own terminal: ${CLI} review --if-due`);
-      if (!missed && tried?.ok === false) warn(`the last review --if-due started (${String(tried.started).slice(0, 10)}) ended without writing its file, so it doesn't count; it's tried again a day after it started`);
+      if (!missed && !busy && tried?.ok === false) warn(`the last review --if-due started (${String(tried.started).slice(0, 10)}) ended without writing its file, so it doesn't count; it's tried again a day after it started`);
       if (protectedData(p.home)) {
         const jobs = process.env.ANTIBODY_SCHEDULE_JOBS ? JSON.parse(process.env.ANTIBODY_SCHEDULE_JOBS) : registeredReviews();
         for (const job of jobs) {

@@ -716,3 +716,35 @@ test('the review does not inherit what the project of the session set, and keeps
   assert.equal(spawned().length, before + 1, 'another session starts it');
   m.done();
 });
+
+test('the review inherits nothing that ties it to the session that opened it, by any of the names', () => {
+  const m = settled();
+  const { env, spawnedEnv } = spied(m);
+  writeFileSync(join(m.home, 'config.json'), JSON.stringify({ autoReview: true }));
+  const ties = [
+    'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_PROJECT_DIR', 'CLAUDE_ENV_FILE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT',
+    'CLAUDE_CODE_CHILD_SESSION', 'CLAUDE_CODE_CHILD_NOTES_DIR', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_SESSION_ATTENDED', 'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
+  ];
+  const stay = ['CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'HTTPS_PROXY', 'NODE_EXTRA_CA_CERTS', 'MY_CLAUDECODE'];
+  start({ ...env, ...Object.fromEntries([...ties, ...stay].map((k) => [k, 'x'])) });
+  const got = spawnedEnv();
+  assert.deepEqual(ties.filter((k) => k in got), []);
+  assert.deepEqual(stay.filter((k) => !(k in got)), []);
+  assert.equal(got.ANTIBODY_HOME, m.home);
+  m.done();
+});
+
+test('while a review runs, doctor says so and nothing about how the ones before it ended', () => {
+  const m = settled();
+  cli(m.env, 'review', '--auto', 'on');
+  m.ran({ started: ago(0), misses: 2 });
+  claimedAt(m, 5 * 60000);
+  const doctor = cli(m.env, 'doctor').out;
+  assert.match(doctor, /ok    a review is running now \(started 5 minute\(s\) ago\)/);
+  assert.doesNotMatch(doctor, /WARN/);
+  claimedAt(m, 3 * HOUR);
+  const later = cli(m.env, 'doctor').out;
+  assert.match(later, /WARN  the last 2 reviews antibody started/);
+  assert.doesNotMatch(later, /running now/);
+  m.done();
+});
