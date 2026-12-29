@@ -80,9 +80,11 @@ You need Claude Code and Node 18 or later (CI runs the suite on Linux, macOS and
 
 2. **Start a new Claude session and run `/antibody:setup`.** The CLI and the desktop app's Code tab both work; they share `~/.claude`. Setup creates the data folder, checks the install, and asks two things once: whether the daily review may run by itself, and whether antibody may ask you weekly to send a field report (see **Field reports** under [Reference](#reference)).
 
+3. **Let new versions arrive by themselves (recommended).** Run the `auto-update on` command that setup prints, in your own terminal. New versions then arrive by themselves, and one can run before you have read what changed. `auto-update off` turns it off again, and antibody works without it: it then tells you when a release is out (see **Updating** under [Reference](#reference)).
+
 That's all. Each session gets antibody's learned rules at its start, and the one-line notes it writes need no approval. If you said yes to the review, a session start opens it in the background when there is something to review, at most once a day (see **The review runs by itself** under [Reference](#reference)). If you would rather schedule it yourself, `antibody schedule` prints how. For a server nobody sits at, see **A machine nobody sits at** under [Reference](#reference).
 
-Optional: `node "<plugin folder>/bin/antibody.mjs" permissions --apply`, in your own terminal (setup prints it with the real path). It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds deny entries that keep sessions out of your settings and antibody's log and guards, an allow entry for every `antibody` command, and the line that loads the learned rules, which reaches subagents too. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
+Optional: `node "<plugin folder>/bin/antibody.mjs" permissions --apply`, in your own terminal (setup prints it with the real path). It backs up `~/.claude/settings.json` and `~/.claude/CLAUDE.md`, then adds deny entries that keep sessions out of your settings and antibody's log and guards, an allow entry for every `antibody` command, and the line that loads the learned rules, which reaches subagents too. It turns auto-update on as well, unless you turned it off yourself or add `--no-auto-update`. It only adds, never removes or changes your entries. It's yours to run because it changes your own settings: Claude Code's permission flow decides whether a session may do that (the opt-in `protect-settings` pack adds an antibody ask on top).
 
 To do it all by hand instead, see **Setting up by hand** under [Reference](#reference), which also has **Updating**.
 
@@ -93,7 +95,7 @@ To do it all by hand instead, see **Setting up by hand** under [Reference](#refe
 | `core` (always on) | Protects antibody itself: a session can't edit the plugin's files, the event log or local guards, disable the plugin, file a bug report, confirm an update's what's-new notice, or let the review run by itself without you. Edits to the plugin's files and the event log are refused outright; the rest ask you, which in auto mode means a warning and Claude Code's own permission checks decide. Refuses commands that would hang reading stdin (`grep pattern` with no file, `sort -u` with nothing piped in). |
 | `git-bash-windows` | For Windows with Git Bash: refuses the forms bash really mangles: a heredoc with an unquoted delimiter whose body holds backticks, backslashes or `${`; and an inline `node -e` with a backtick or `${` outside single quotes. Warns on an unquoted heredoc that writes a file. Rewrites `tail -5 a b` to `tail -n 5 a b`. |
 | `windows-orphans` | After a background task is stopped on Windows, it names node processes still holding a port. |
-| `protect-settings` (opt-in) | Asks you before a session edits `settings.json` or `settings.local.json`, or runs `permissions --apply` (reading is fine). This is access control rather than a failure rule, and Claude Code's own permission flow already covers it, so it's off unless you add it. |
+| `protect-settings` (opt-in) | Asks you before a session edits `settings.json` or `settings.local.json`, or runs `permissions --apply` or `auto-update on|off` (reading is fine). This is access control rather than a failure rule, and Claude Code's own permission flow already covers it, so it's off unless you add it. |
 
 Turn packs on in `config.json` (`"packs": ["git-bash-windows"]`). Switch any single shipped rule with `antibody rule demote|retire <id>`, except the few that ask before something only you say yes to: sending a field report, the weekly ask for one, and a review that runs by itself.
 
@@ -102,43 +104,46 @@ Turn packs on in `config.json` (`"packs": ["git-bash-windows"]`). Switch any sin
 Everything else, one click away.
 
 <details>
-<summary><b>Updating</b>: two commands, and how the daily update check works</summary>
+<summary><b>Updating</b>: by itself after one command, or by hand with two</summary>
 
 ### Updating
 
-When a new release is out, antibody says so at session start (the CLI shows it on screen; in the desktop app, Claude mentions it at the end of its first reply). To update, run these in your own terminal:
+**Let Claude Code do it (recommended).** Run this once, in your own terminal (setup prints it with the real path):
+
+```
+node "<plugin folder>/bin/antibody.mjs" auto-update on
+```
+
+New versions then arrive by themselves, and one can run before you have read what changed. Claude Code looks for one in the minutes after a session starts, and your next session uses it. `auto-update off`, run the same way, turns it off again. The command sets `autoUpdate` on antibody's entry under `extraKnownMarketplaces` in `~/.claude/settings.json`, after a backup. You can use Claude Code's own switch instead: `/plugin` → Marketplaces → antibody. antibody can't turn it on for you: Claude Code leaves that to you or your admin.
+
+`DISABLE_AUTOUPDATER=1`, `DISABLE_UPDATES=1` or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` turns it off for every plugin, unless you also set `FORCE_AUTOUPDATE_PLUGINS=1`. `antibody doctor` says whether it is on.
+
+**Or update by hand.** While auto-update is off, antibody says at a session start when a new release is out, once a week at most (the CLI shows it on screen; in the desktop app, Claude mentions it at the end of its first reply). To update, run these in your own terminal:
 
 ```
 claude plugin marketplace update antibody
 claude plugin update antibody@antibody
 ```
 
-Then start a new Claude session (or run `/reload-plugins`) so the new version loads. Your data folder, settings and learned rules carry over.
+Then start a new Claude session (or run `/reload-plugins`) so the new version loads.
+
+Either way your data folder, settings and learned rules carry over.
 
 If a release needs something from you, the next session start says what, and keeps saying it until you confirm. If it needs nothing, antibody says nothing; `antibody whats-new`, from Claude, shows what the last update changed. Releases from before you installed antibody are never mentioned. Once it's done, tell Claude (antibody asks you to approve that), or run the `whats-new --seen` command the notice prints. Every release is listed in [CHANGELOG.md](CHANGELOG.md); "By hand" there is that step.
 
 <details>
 <summary>How the update check works</summary>
 
-Claude Code doesn't update plugins from marketplaces outside Anthropic's own, or light up the Update button for them, so antibody looks for a newer release itself: once a day, in its own process, a GET of `plugin.json` from GitHub. It tells you in one session a week at most, naming the newest release by then, and never installs anything. From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off as **Network** below says.
+antibody looks for a newer release once a day, in its own process, with a GET of `plugin.json` from GitHub. It never installs anything. What it says depends on auto-update:
+
+- **Never turned on:** in one session a week at most, the newest release by then, the command that turns auto-update on, and the two commands to update by hand.
+- **Turned off by you,** or by one of the first two variables above: the same, with only the two commands. (The third turns this check off too.)
+- **On:** nothing, unless your install has stayed behind for a week. Then it says that auto-update doesn't seem to be working, with the two commands.
+
+From Claude, `antibody update-check` checks now and `antibody doctor` shows the result. Turn the check off as **Network** below says.
 
 An old `Bash(node ".../<version>/bin/antibody.mjs" *)` permission entry from before 0.3.0 stops matching after an update; `Bash(antibody *)` replaces it, and `antibody permissions` lists any that are left so you can delete them.
 </details>
-
-#### Updates without asking (optional)
-
-Claude Code can install new antibody releases by itself. We recommend leaving this off: antibody's code runs on every tool call, and with auto-update a new release runs before you've read what changed. If you want it anyway, use `/plugin` → Marketplaces → antibody → Enable auto-update in the terminal UI, or add `"autoUpdate": true` to the antibody entry under `extraKnownMarketplaces` in `~/.claude/settings.json`:
-
-```json
-"extraKnownMarketplaces": {
-  "antibody": {
-    "source": { "source": "github", "repo": "MichaelLeeHobbs/antibody" },
-    "autoUpdate": true
-  }
-}
-```
-
-The new version loads in your next session. `DISABLE_AUTOUPDATER=1` or `DISABLE_UPDATES=1` turn plugin auto-update off too, unless you also set `FORCE_AUTOUPDATE_PLUGINS=1`.
 
 </details>
 
@@ -150,7 +155,7 @@ The new version loads in your next session. `DISABLE_AUTOUPDATER=1` or `DISABLE_
 `/antibody:setup` runs these for you.
 
 1. **`antibody init`** creates the data folder (`~/.claude/antibody`, or `$ANTIBODY_HOME`) and picks packs for your OS. Claude Code puts the plugin's `bin/` on PATH for its Bash tool, and some versions do the same for PowerShell. If the shell says `antibody` isn't found, or you're in your own terminal, use `node ~/.claude/plugins/cache/antibody/antibody/<version>/bin/antibody.mjs` in its place.
-2. **`antibody permissions`** (optional) lists what `--apply` would add: the permission entries for `~/.claude/settings.json` and the `@~/.claude/antibody/learned.md` line for `~/.claude/CLAUDE.md`. Add them by hand (merge the entries into your existing `allow` and `deny` lists), or run it again with `--apply`, in your own terminal, to back the files up and add them.
+2. **`antibody permissions`** (optional) lists what `--apply` would add: the permission entries for `~/.claude/settings.json` and the `@~/.claude/antibody/learned.md` line for `~/.claude/CLAUDE.md`. Add them by hand (merge the entries into your existing `allow` and `deny` lists), or run it again with `--apply`, in your own terminal, to back the files up and add them. That turns auto-update on too, unless you add `--no-auto-update`.
 3. **`antibody doctor`** checks the install.
 4. **`antibody review --question`** asks once whether the review may run by itself; answer with `antibody review --auto on` or `--auto off`. To schedule it yourself instead, `antibody schedule` prints the command for your OS. Either way it runs the `claude` CLI in Auto mode, which needs its own login. A daily run means a mistake Claude made today has a fix or a rule by tomorrow.
 5. **`antibody share --question`** asks once whether antibody may ask you weekly to send a field report; answer with `antibody share --on` or `--off`, or not at all (see **Field reports** below). If you skip it, your first session start asks instead.
@@ -322,6 +327,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `review --auto on|off` and `review --question`: whether the review may run by itself, and the one question about it (see "The review runs by itself");
 - `review --if-due`: start the review only when one is due (see "A machine nobody sits at");
 - `review --claim`: the first step of `/antibody:review`, which stops there when another review is running;
+- `auto-update on|off`: whether Claude Code installs new antibody versions by itself; yours to run, in your own terminal (see "Updating");
 - `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, or of the last update if it needed nothing from you, and `--seen` to confirm them;
 - `bug`: draft a bug report about antibody, and file it with `gh` (see below);
 - `share [--days N] [--out <file>]` and `share --submit <file> --as <login>`: draft a field report and send it (see "Field reports").

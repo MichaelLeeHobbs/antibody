@@ -23,7 +23,9 @@ import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, S
 import { claimReview, claimRun, failingReviews, overdue, readRun, reviewAtWork, reviewDue, reviewQuestion, runReview, setAutoReview, stuckDays } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
-import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, readState, refresh, seenVersion } from '../lib/update.mjs';
+import { NOT_KNOWN, autoUpdate, autoUpdateChoice, updatesBlockedBy, withAutoUpdate } from '../lib/auto-update.mjs';
+import { backUp, readSettings, saveSettings, settingsFile } from '../lib/settings.mjs';
+import { CONFIRM, REPO, TRADE_OFF, TURN_ON, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, outNow, readState, refresh, seenVersion } from '../lib/update.mjs';
 
 const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
 const args = process.argv.slice(2);
@@ -58,10 +60,16 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         --unattended (for a machine nobody sits at, also on an
                                         install that exists) keeps session-start notices out
                                         of sessions, and doctor still reports them
-  permissions [--apply] [--file <path>] show the permission entries settings.json is missing, and
+  auto-update on|off                    whether Claude Code installs new antibody versions by
+                                        itself (off until you turn it on); sets it for antibody's
+                                        marketplace in settings.json, which it backs up first.
+                                        Run it yourself, never from a Claude session
+  permissions [--apply] [--no-auto-update] [--file <path>]
+                                        show the permission entries settings.json is missing, and
                                         the learned.md line if CLAUDE.md lacks it; --apply adds
-                                        them (backs each file up first). Run it yourself: a
-                                        Claude session is asked before it can apply
+                                        them (backs each file up first) and turns auto-update on,
+                                        unless you turned it off or add --no-auto-update. Run it
+                                        yourself: a Claude session is asked before it can apply
   doctor [--online]                     check the install: data folder, packs, rules, whether the
                                         scheduled review can write its files, the helper scripts
                                         antibody's files name, the plugin's files against the
@@ -385,25 +393,51 @@ async function main() {
       // `permissions` lists the entries for anyone who wants to see them or add them by hand.
       say(`Data folder ready: ${p.home} (packs: ${config().packs.join(', ')})`);
       if (quiet) say(`Unattended: sessions get no notices from antibody; to see them: ${CLI} doctor`);
+      say('Nothing else to do: sessions get the learned rules, and their notes need no approval.');
       say('');
-      say('Nothing else to do: sessions get the learned rules, and their notes need no approval. Optional, in your own terminal:');
-      say('');
+      if (autoUpdate() === 'unset') {
+        say(`Recommended, once, in your own terminal. ${TRADE_OFF}`);
+        say(`  ${TURN_ON}`);
+        say('');
+      }
+      say('Optional, in your own terminal:');
       say(`  ${CLI} permissions --apply`);
-      say('');
-      say('It backs up ~/.claude/settings.json and ~/.claude/CLAUDE.md, then adds deny entries that keep sessions out of your');
-      say('settings and antibody\'s log and guards, lets every `antibody` command run unasked, and loads the learned rules in');
-      say('subagents too. A Claude session never edits its own settings.');
+      say('It backs up ~/.claude/settings.json and ~/.claude/CLAUDE.md, turns auto-update on too (--no-auto-update leaves that out), keeps sessions');
+      say('out of your settings and antibody\'s log and guards, lets every `antibody` command run unasked, and loads the learned rules in subagents.');
+      return;
+    }
+
+    case 'auto-update': {
+      const [answer] = args;
+      if (args.length !== 1 || !['on', 'off'].includes(answer)) fail(`Usage: ${CLI} auto-update on|off`);
+      const on = answer === 'on';
+      const file = settingsFile();
+      let settings;
+      let next;
+      try {
+        settings = readSettings(file);
+        next = withAutoUpdate(settings, on);
+      } catch (e) {
+        fail(e.message);
+      }
+      if (autoUpdateChoice(settings) === on) say(`Auto-update is ${answer} for antibody already. Nothing changed.`);
+      else {
+        if (!next) fail(NOT_KNOWN);
+        const backup = saveSettings(file, next);
+        if (backup) say(`Backed up to ${backup}`);
+        say(`Auto-update is ${answer} for antibody now (${file}). ${on ? `${TRADE_OFF} Off again: ${CLI} auto-update off` : `antibody says when a new version is out. On again: ${TURN_ON}`}`);
+      }
+      const by = on && updatesBlockedBy(settings);
+      if (by) say(`But ${by} is set, which keeps Claude Code from updating any plugin by itself. Unset it, or set FORCE_AUTOUPDATE_PLUGINS=1.`);
       return;
     }
 
     case 'permissions': {
       const apply = flag('--apply');
-      const file = opt('--file') || join(claudeDir(), 'settings.json');
-      let settings = {};
-      if (existsSync(file)) {
-        try { settings = JSON.parse(readText(file)); } catch (e) { fail(`${file} isn't valid JSON (${e.message}). Fix it first; antibody won't rewrite it.`); }
-        if (!settings || typeof settings !== 'object' || Array.isArray(settings)) fail(`${file} doesn't hold a JSON object; antibody won't rewrite it.`);
-      }
+      const auto = !flag('--no-auto-update');
+      const file = opt('--file') || settingsFile();
+      let settings;
+      try { settings = readSettings(file); } catch (e) { fail(e.message); }
       const perms = settings.permissions || {};
       const want = permissionEntries();
       const add = {};
@@ -427,33 +461,31 @@ async function main() {
         if (old.length) say(`These entries from an older antibody do nothing for that reason; remove them by hand if you like:\n${old.map((e) => `  - ${e}`).join('\n')}`);
       }
       if (needImport) say(`  + ${md}: ${importLine()}`);
+      let updating = null;
+      if (auto && autoUpdateChoice(settings) === undefined) {
+        try { updating = withAutoUpdate(settings, true); } catch (e) { fail(e.message); }
+        say(updating ? `  + auto-update for antibody. ${TRADE_OFF} To leave it out: --no-auto-update` : 'Auto-update stays as it is: Claude Code lists no marketplace named antibody here.');
+      }
       if (stale.length) {
         say('These entries name one plugin version\'s path and stop matching after an update. "Bash(antibody *)" covers them; remove them by hand if you like:');
         stale.forEach((e) => say(`  - ${e}`));
       }
-      if (!n && !needImport) return;
+      if (!n && !needImport && !updating) return;
       if (!apply) {
-        say(`Nothing changed. To add ${n + needImport === 1 ? 'this' : 'these'}, run this in your own terminal: ${CLI} permissions --apply`);
+        say(`Nothing changed. To add ${n + needImport + Boolean(updating) === 1 ? 'this' : 'these'}, run this in your own terminal: ${CLI} permissions --apply`);
         return;
       }
-      const backUp = (f) => {
-        const backup = `${f}.antibody-backup-${new Date().toISOString().replace(/[:.]/g, '-')}`;
-        cpSync(f, backup);
-        say(`Backed up to ${backup}`);
-      };
-      if (n) {
-        if (existsSync(file)) backUp(file);
-        else ensureDir(join(file, '..'));
-        settings.permissions = { ...perms };
-        for (const k of ['allow', 'deny']) if (add[k].length) settings.permissions[k] = [...(perms[k] || []), ...add[k]];
-        const tmp = `${file}.antibody-tmp`;
-        writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n');
-        renameSync(tmp, file);
-        say(`Added ${n} ${n === 1 ? 'entry' : 'entries'} to ${file}.`);
+      const backedUp = (backup) => { if (backup) say(`Backed up to ${backup}`); };
+      if (n || updating) {
+        const next = updating || settings;
+        if (n) next.permissions = { ...perms };
+        for (const k of ['allow', 'deny']) if (add[k].length) next.permissions[k] = [...(perms[k] || []), ...add[k]];
+        backedUp(saveSettings(file, next));
+        if (n) say(`Added ${n} ${n === 1 ? 'entry' : 'entries'} to ${file}.`);
+        if (updating) say(`Turned auto-update on for antibody in ${file}. Off again: ${CLI} auto-update off`);
       }
       if (needImport) {
-        if (existsSync(md)) backUp(md);
-        else ensureDir(join(md, '..'));
+        backedUp(backUp(md));
         appendFileSync(md, `${mdText && !mdText.endsWith('\n') ? '\n' : ''}${mdText ? '\n' : ''}${importLine()}\n`);
         say(`Added ${importLine()} to ${md}.`);
       }
@@ -573,6 +605,11 @@ async function main() {
       if (!checkEnabled()) say(`note  antibody ${have}; the daily update check is off`);
       else if (u.latest && compareVersions(u.latest, have) > 0) say(`note  antibody ${u.latest} is out (you have ${have}); to update, run these in your own terminal, then start a new session:\n${UPDATE_COMMANDS.map((c) => `        ${c}`).join('\n')}`);
       else ok(`antibody ${have}${u.checkedAt ? `, latest as of ${u.checkedAt.slice(0, 10)}${u.error ? ` (last check failed: ${u.error})` : ''}` : ''}`);
+      const auto = autoUpdate();
+      const blocked = updatesBlockedBy();
+      if (auto === 'on') ok(`auto-update is on for antibody: new versions arrive by themselves (off: ${CLI} auto-update off)`);
+      else if (auto === 'unset') say(`note  auto-update is off for antibody, as it is until you turn it on. ${TRADE_OFF} In your own terminal: ${TURN_ON}`);
+      else say(`note  auto-update is off for antibody (${blocked ? `${blocked} is set` : 'you turned it off'})${blocked ? '' : `; on: ${TURN_ON}`}`);
       const todo = changes(seenVersion(), have).filter((c) => c.byHand);
       if (todo.length) say(`note  a step by hand from ${todo.map((c) => c.version).join(', ')} isn't confirmed yet; to see it: ${CLI} whats-new`);
       if (config().unattended) {
@@ -606,7 +643,7 @@ async function main() {
       const s = await refresh();
       if (quiet) return;
       if (s.error) fail(`Couldn't check for updates: ${s.error}`);
-      if (compareVersions(s.latest, have) > 0) say(`antibody ${s.latest} is out (you have ${have}). ${UPDATE}\nWhat changed: ${CHANGELOG}`);
+      if (compareVersions(s.latest, have) > 0) say(outNow(s.latest, have));
       else say(`antibody ${have} is the latest.`);
       return;
     }

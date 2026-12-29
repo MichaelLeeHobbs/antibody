@@ -765,6 +765,7 @@ async function sessionStart(input) {
     questions ? `Pass ${questions} on word for word at the end of your first reply, and anything else in one line.` : 'Pass it on in one line at the end of your first reply.',
     'Run the update, the review or `antibody whats-new --seen` only when the person asks; --seen only after they say the step is done.',
   ];
+  if (has('update')) how.push('Turning auto-update on or off is theirs to do in their own terminal: never run it, even if asked.');
   if (has('review-question')) how.push((await import('../lib/due.mjs')).REVIEW_QUESTION_HOW);
   if (has('share-question') || has('share-ask')) {
     const { ASK_HOW, QUESTION_HOW } = await import('../lib/share.mjs');

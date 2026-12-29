@@ -65,7 +65,7 @@ The review fixes things itself, code included: it patches local guards and its h
 
 ## Updates
 
-At session start antibody may hand you a notice for the person: a step by hand since an update, a newer release, or something about antibody's review. Their app may not show it, so mention it in one line at the end of your first reply. Updating is their call: give them the two `claude plugin ...` commands from the notice, one per line, to run in their own terminal, and say a new session (or `/reload-plugins`) loads the new version. Don't run them yourself unless asked.
+At session start antibody may hand you a notice for the person: a step by hand since an update, a newer release, or something about antibody's review. Their app may not show it, so mention it in one line at the end of your first reply. Updating is their call: give them the commands from the notice, one per line, to run in their own terminal, and say a new session (or `/reload-plugins`) loads the new version. When the notice has the `auto-update on` command, it comes first. Turning auto-update on or off is theirs alone: never run that command, even if asked. Don't run the two `claude plugin ...` commands unless asked.
 
 A what's-new notice with a "By hand" step repeats in every session until the person confirms it. Pass the step on, and run `antibody whats-new --seen` only when they say the step is done (antibody asks them to approve it). Never confirm it for them. In their own terminal the bare `antibody` isn't on PATH, so any antibody command you give them to run there is the full `node ".../bin/antibody.mjs"` form the notice prints.
 

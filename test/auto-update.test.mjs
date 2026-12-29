@@ -1,0 +1,222 @@
+// Claude Code updating antibody by itself: the command that turns it on, and what is said while it is on or off.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { HOOK, ROOT, cli, pre, tempHome } from './helpers.mjs';
+import { autoUpdate } from '../lib/auto-update.mjs';
+
+const DAY = 864e5;
+const ago = (ms) => new Date(Date.now() - ms).toISOString();
+const SOURCE = { source: 'github', repo: 'MichaelLeeHobbs/antibody' };
+const VERSION = JSON.parse(readFileSync(join(ROOT, '.claude-plugin', 'plugin.json'), 'utf8')).version;
+const TURN_ON = /\n  node ".*antibody\.mjs" auto-update on\n/;
+const BY_HAND = /\n  claude plugin marketplace update antibody\n  claude plugin update antibody@antibody\n/;
+
+// An install with nothing else to say. `settings` and `known` are the two files: objects, or text as is.
+function install({ settings, known = { source: SOURCE, installLocation: '/x' } } = {}) {
+  const h = tempHome();
+  assert.equal(cli(h.env, 'init', '--packs', 'protect-settings').code, 0);
+  for (const c of [['share', '--off'], ['review', '--auto', 'off']]) cli(h.env, ...c);
+  const dir = h.env.CLAUDE_CONFIG_DIR;
+  const file = join(dir, 'settings.json');
+  const marketplaces = join(dir, 'plugins', 'known_marketplaces.json');
+  mkdirSync(join(dir, 'plugins'), { recursive: true });
+  const put = (f, v) => writeFileSync(f, typeof v === 'string' ? v : JSON.stringify(v));
+  if (settings !== undefined) put(file, settings);
+  if (known) put(marketplaces, typeof known === 'string' ? known : { antibody: known, other: { source: { source: 'github', repo: 'a/b' }, autoUpdate: true } });
+  const state = join(h.env.ANTIBODY_HOME, 'state', 'update.json');
+  return {
+    ...h, file, put, marketplaces,
+    read: () => JSON.parse(readFileSync(file, 'utf8')),
+    backups: () => readdirSync(dir).filter((f) => f.startsWith('settings.json.antibody-')).length,
+    state: () => JSON.parse(readFileSync(state, 'utf8')),
+    setState: (s) => writeFileSync(state, JSON.stringify({ seenVersion: VERSION, checkedAt: ago(0), latest: '99.0.0', ...s })),
+    says: (env = {}) => {
+      const r = spawnSync(process.execPath, [HOOK], { input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: 's1', cwd: '/repo' }), env: { ...h.env, ...env }, encoding: 'utf8' });
+      assert.equal(r.status, 0, r.stderr);
+      return r.stdout ? JSON.parse(r.stdout).systemMessage : '';
+    },
+  };
+}
+const entry = (autoUpdate, more = {}) => ({ extraKnownMarketplaces: { antibody: { source: SOURCE, ...more, ...(autoUpdate === undefined ? {} : { autoUpdate }) } } });
+
+test('auto-update on writes the setting beside what is there, after a backup, and off sets it to false', () => {
+  const h = install({ settings: { model: 'm', extraKnownMarketplaces: { mine: { source: { source: 'directory', path: '/m' } } } } });
+  const on = cli(h.env, 'auto-update', 'on');
+  assert.equal(on.code, 0, on.err);
+  assert.match(on.out, /Backed up to .*settings\.json\.antibody-backup-[\s\S]*one can run before you have read what changed[\s\S]*Off again: node ".*" auto-update off/);
+  assert.deepEqual(h.read(), { model: 'm', extraKnownMarketplaces: { mine: { source: { source: 'directory', path: '/m' } }, antibody: { source: SOURCE, autoUpdate: true } } });
+  assert.match(cli(h.env, 'auto-update', 'on').out, /already\. Nothing changed/);
+  assert.equal(h.backups(), 1);
+  assert.equal(cli(h.env, 'auto-update', 'off').code, 0);
+  assert.equal(h.read().extraKnownMarketplaces.antibody.autoUpdate, false);
+  assert.equal(h.read().model, 'm');
+  h.done();
+});
+
+test('auto-update on keeps the fields of an entry that exists, and makes a settings file where there is none', () => {
+  const own = { source: 'github', repo: 'someone/fork' };
+  const h = install({ settings: entry(false, { source: own, installLocation: '/kept' }) });
+  assert.equal(cli(h.env, 'auto-update', 'on').code, 0);
+  assert.deepEqual(h.read().extraKnownMarketplaces.antibody, { source: own, installLocation: '/kept', autoUpdate: true });
+  h.done();
+  const fresh = install();
+  assert.equal(cli(fresh.env, 'auto-update', 'on').code, 0);
+  assert.deepEqual(fresh.read(), entry(true));
+  fresh.done();
+});
+
+test('auto-update changes nothing where it cannot do it right', () => {
+  for (const [opts, said] of [
+    [{ settings: { model: 'm' }, known: null }, /no marketplace named antibody here, so nothing was changed[\s\S]*\/plugin, then Marketplaces/],
+    [{ settings: { model: 'm' }, known: '{ half' }, /\/plugin, then Marketplaces/],
+    [{ settings: '{ not json' }, /isn't valid JSON/],
+    [{ settings: '[]' }, /doesn't hold a JSON object/],
+    [{ settings: { extraKnownMarketplaces: [] } }, /won't rewrite it/],
+    [{ settings: { extraKnownMarketplaces: { antibody: 'x' } } }, /won't rewrite it/],
+  ]) {
+    const h = install(opts);
+    const before = readFileSync(h.file, 'utf8');
+    for (const answer of ['on', 'off']) {
+      const r = cli(h.env, 'auto-update', answer);
+      assert.equal(r.code, 1, r.out);
+      assert.match(r.err, said);
+    }
+    assert.equal(readFileSync(h.file, 'utf8'), before);
+    assert.equal(h.backups(), 0);
+    h.done();
+  }
+  const h = install();
+  for (const bad of [[], ['yes'], ['on', 'x']]) assert.equal(cli(h.env, 'auto-update', ...bad).code, 1);
+  assert.ok(!existsSync(h.file));
+  h.done();
+});
+
+test('permissions --apply turns it on and says so first, unless told not to or the person turned it off', () => {
+  const h = install({ settings: { model: 'm' } });
+  const dry = cli(h.env, 'permissions');
+  assert.match(dry.out, /\+ auto-update for antibody\. .*one can run before you have read what changed\. To leave it out: --no-auto-update/);
+  assert.deepEqual(h.read(), { model: 'm' });
+  assert.equal(cli(h.env, 'permissions', '--apply', '--no-auto-update').code, 0);
+  assert.equal(h.read().extraKnownMarketplaces, undefined);
+  const applied = cli(h.env, 'permissions', '--apply');
+  assert.ok(applied.out.indexOf('+ auto-update') < applied.out.indexOf('Backed up'), 'said before anything changes');
+  assert.match(applied.out, /Turned auto-update on for antibody/);
+  assert.deepEqual(h.read().extraKnownMarketplaces, entry(true).extraKnownMarketplaces);
+  assert.ok(h.read().permissions.deny.length, 'and the entries added before are kept');
+  assert.doesNotMatch(cli(h.env, 'permissions', '--apply').out, /auto-update/i, 'once');
+  h.done();
+  for (const opts of [{ settings: entry(false) }, { settings: {}, known: { source: SOURCE, autoUpdate: false } }]) {
+    const no = install(opts);
+    const r = cli(no.env, 'permissions', '--apply');
+    assert.equal(r.code, 0, r.err);
+    assert.doesNotMatch(r.out, /auto-update/i);
+    assert.notEqual(no.read().extraKnownMarketplaces?.antibody.autoUpdate, true);
+    no.done();
+  }
+});
+
+test('whether it is on: the person\'s settings, else what /plugin wrote, else off; and a variable can turn it off', (t) => {
+  const names = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR', 'DISABLE_UPDATES', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'FORCE_AUTOUPDATE_PLUGINS'];
+  const before = Object.fromEntries(names.map((k) => [k, process.env[k]]));
+  t.after(() => { for (const k of names) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; });
+  const toggled = (autoUpdate) => ({ source: SOURCE, autoUpdate });
+  for (const [want, opts, env = {}] of [
+    ['unset', { known: null }], ['unset', {}], ['unset', { settings: entry(undefined) }],
+    ['on', { settings: entry(true) }], ['on', { known: toggled(true) }], ['on', { settings: entry(undefined), known: toggled(true) }],
+    ['off', { settings: entry(false), known: toggled(true) }], ['on', { settings: entry(true), known: toggled(false) }], ['off', { known: toggled(false) }],
+    ['unset', { settings: '{ half', known: '[1' }], ['unset', { settings: 'null', known: '"x"' }], ['unset', { settings: entry('yes') }], ['unset', { settings: { extraKnownMarketplaces: 'x' } }],
+    ...['DISABLE_UPDATES', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC'].flatMap((k) => [
+      ['off', { settings: entry(true) }, { [k]: '1' }], ['on', { settings: entry(true) }, { [k]: '1', FORCE_AUTOUPDATE_PLUGINS: '1' }], ['off', { settings: { ...entry(true), env: { [k]: '1' } } }],
+    ]),
+    ['off', { settings: entry(true) }, { DISABLE_UPDATES: '1', FORCE_AUTOUPDATE_PLUGINS: '0' }],
+  ]) {
+    const h = install(opts);
+    for (const k of names) delete process.env[k];
+    Object.assign(process.env, { CLAUDE_CONFIG_DIR: h.env.CLAUDE_CONFIG_DIR }, env);
+    assert.equal(autoUpdate(), want, JSON.stringify([opts, env]));
+    h.done();
+  }
+});
+
+test('a newer release while it is off: the command that turns it on comes first; someone who turned it off gets the two by hand', () => {
+  const h = install();
+  h.setState({});
+  const unset = h.says();
+  assert.match(unset, /^antibody 99\.0\.0 is out \(you have /);
+  assert.ok(unset.search(TURN_ON) > 0 && unset.search(TURN_ON) < unset.search(BY_HAND), unset);
+  assert.match(unset, /in your own terminal:\n  node/);
+  assert.match(unset, /one can run before you have read what changed/);
+  h.done();
+  for (const [opts, env] of [[{ settings: entry(false) }], [{ known: { source: SOURCE, autoUpdate: false } }], [{ settings: entry(true) }, { DISABLE_AUTOUPDATER: '1' }]]) {
+    const no = install(opts);
+    no.setState({});
+    const text = no.says(env);
+    assert.match(text, /^antibody 99\.0\.0 is out \(you have /);
+    assert.match(text, BY_HAND);
+    assert.doesNotMatch(text, /auto-update/i, 'it is not suggested again');
+    no.done();
+  }
+});
+
+test('a newer release while it is on is told only once auto-update had a week and did not bring it', () => {
+  const h = install({ settings: entry(true) });
+  h.setState({});
+  assert.equal(h.says(), '');
+  assert.equal(h.state().toldAt, undefined, 'and the week is not used up');
+  const behind = (since, again, have = VERSION) => h.setState({ behind: { have, since: ago(since), ...(again ? { again: ago(again) } : {}) } });
+  behind(6.9 * DAY, 5 * DAY);
+  assert.equal(h.says(), '');
+  behind(10 * DAY);
+  assert.equal(h.says(), '', 'the first start after some time away: auto-update works after a start');
+  assert.equal(h.says(), '', 'nor in the minutes after it');
+  behind(10 * DAY, 9 * DAY, '0.0.1');
+  assert.equal(h.says(), '', 'it brought one since, so the count starts again');
+  behind(8.5 * DAY, 7 * DAY);
+  const text = h.says();
+  assert.match(text, /^antibody 99\.0\.0 is out \(you have .*in 8 days, so auto-update doesn't seem to be working/);
+  assert.match(text, BY_HAND);
+  assert.doesNotMatch(text, TURN_ON);
+  assert.equal(h.says(), '', 'once a week');
+  // Turned off and on again: what came before says nothing about it.
+  h.put(h.file, entry(undefined));
+  h.says();
+  assert.equal(h.state().behind, undefined);
+  h.done();
+});
+
+test('files that cannot be read cost a session start nothing', () => {
+  const h = install({ settings: '{ half', known: '{ half' });
+  h.setState({});
+  assert.match(h.says(), /99\.0\.0 is out/);
+  assert.equal(readFileSync(h.file, 'utf8'), '{ half');
+  h.done();
+});
+
+test('doctor and init say how it stands', () => {
+  for (const [opts, doctor, offered, env] of [
+    [{}, /note  auto-update is off for antibody, as it is until you turn it on.*auto-update on/, true],
+    [{ settings: entry(true) }, /ok    auto-update is on for antibody/, false],
+    [{ settings: entry(false) }, /note  auto-update is off for antibody \(you turned it off\)/, false],
+    [{ settings: entry(true) }, /note  auto-update is off for antibody \(DISABLE_UPDATES is set\)/, false, { DISABLE_UPDATES: '1' }],
+  ]) {
+    const h = install(opts);
+    assert.match(cli({ ...h.env, ...env }, 'doctor').out, doctor);
+    assert.equal(TURN_ON.test(cli({ ...h.env, ...env }, 'init').out), offered);
+    if (env) assert.match(cli({ ...h.env, ...env }, 'auto-update', 'on').out, /But DISABLE_UPDATES is set/);
+    h.done();
+  }
+});
+
+test('a session is kept from it as from permissions --apply', () => {
+  const h = install();
+  for (const command of ['antibody permissions --apply', 'antibody auto-update on', 'antibody auto-update off']) {
+    assert.equal(pre(h, 'Bash', { command })?.permissionDecision, 'ask', command);
+    assert.equal(pre(h, 'Bash', { command }, { permission_mode: 'bypassPermissions' })?.permissionDecision, 'deny', command);
+  }
+  const setup = readFileSync(join(ROOT, 'commands', 'setup.md'), 'utf8').split('\n');
+  for (const c of ['`auto-update on`', '`permissions --apply`']) assert.ok(setup.some((l) => l.includes(c) && /yourself, even if asked/.test(l)), c);
+  h.done();
+});
