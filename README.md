@@ -95,7 +95,7 @@ To do it all by hand instead, see **Setting up by hand** under [Reference](#refe
 | `windows-orphans` | After a background task is stopped on Windows, it names node processes still holding a port. |
 | `protect-settings` (opt-in) | Asks you before a session edits `settings.json` or `settings.local.json`, or runs `permissions --apply` (reading is fine). This is access control rather than a failure rule, and Claude Code's own permission flow already covers it, so it's off unless you add it. |
 
-Turn packs on in `config.json` (`"packs": ["git-bash-windows"]`). Switch any single shipped rule with `antibody rule demote|retire <id>`.
+Turn packs on in `config.json` (`"packs": ["git-bash-windows"]`). Switch any single shipped rule with `antibody rule demote|retire <id>`, except the few that ask before something only you say yes to: sending a field report, the weekly ask for one, and a review that runs by itself.
 
 ## Reference
 
@@ -348,7 +348,7 @@ A field report tells antibody's maintainer how antibody works on your install, s
 
 antibody asks you once whether it may ask you each week: at the end of `/antibody:setup` on a new install, or, on an install that wasn't asked there (one set up before this question existed, or by hand), in one session start. Saying nothing is no, and you are not asked again, by that update or any later one. Nobody who hasn't said yes is asked anything else.
 
-- **Turn it on:** `antibody share --on` (or tell Claude yes). Only you can: antibody asks you to approve it, and refuses it in auto mode and in the modes that never prompt, giving you the command to run in your own terminal. The first weekly ask comes 7 days later, not in the next session.
+- **Turn it on:** `antibody share --on` (or tell Claude yes). Only you can: antibody asks you to approve it, and refuses it in auto mode and in the modes that never prompt, giving you the command to run in your own terminal. It does the same when a file edit, or a shell command that names both, sets `"share": true` in `config.json`; a change made inside a script file isn't seen. The first weekly ask comes 7 days later, not in the next session.
 - **Turn it off:** `antibody share --off` (or tell Claude to stop asking). It needs no approval in any mode.
 
 The setting is `"share": true` or `false` in `config.json`; without it you haven't answered, which counts as no. Once it is on, a new session (not a resume, a compaction or a clear, and not one started in the data folder, where the scheduled review runs) shows the ask when 7 days have passed since the last ask or the last report you sent, and the last 7 days hold something to report: a logged session and a failure, a rule hit other than a hint, or a crash of antibody's own. It names `/antibody:share` and leaves starting it to you. It shows in the first session of a day on up to three days, so a session nobody watches uses up a day and not the week, then not again until 7 days after the last of them. Ignoring it means not this week. Its characters show in `antibody friction` as `share-ask`. A data folder synced between machines carries `share` to each one while what antibody remembers about asking stays on each machine, so each machine can ask, and each report's title and numbers carry its own dates.
@@ -396,7 +396,7 @@ A shadow hint's hits are normal use, not mistakes, so the review promotes it whe
 
 A code patch is a file, `reviews/proposals/<date>-<n>.json`, that the review applies with `antibody apply <date> <n>`. It backs up each file it changes, applies the patch, runs `antibody test` and the patch's own checks (a helper patch must carry one that runs the script and checks its output), and puts the files back if either gets worse. A patch only replaces text it finds exactly once, so a file that changed since the review is refused, not patched in the wrong place. `--dry-run` only shows the diff, and `antibody apply` with no arguments lists the patches and which are applied.
 
-The review asks you only what needs your authority: a permission, security or settings change, a policy decision, or an edit outside antibody's files. A patch to anything else under `~/.claude` (CLAUDE.md, for one) asks you before it runs (in auto mode, Claude Code's own permission checks decide), and settings, installed plugins and the event log are never patched. Changes to a project repository aren't patches: they go to a session or a card in that project.
+The review asks you only what needs your authority: a permission, security or settings change, a policy decision, or an edit outside antibody's files. A patch to anything else under `~/.claude` (CLAUDE.md, for one) asks you before it runs (in auto mode, Claude Code's own permission checks decide), and settings, installed plugins, antibody's own `config.json` and the event log are never patched. Changes to a project repository aren't patches: they go to a session or a card in that project.
 
 Event text is treated strictly as data. If the data folder is a git repo, each run is one commit, so `git revert` undoes a bad run.
 
@@ -406,7 +406,7 @@ To schedule it yourself, run it in Auto mode, from the data folder: the desktop 
 
 `antibody review --auto on` lets a session start open the review in the background, hidden, as a Claude session of its own. Your session doesn't wait for it. It starts at most one a day, and only when one is due (the same test as `review --if-due` below). Its summary is in the data folder, under `reviews/`.
 
-- **It needs your yes, once.** The review uses your Claude usage and runs in Auto mode with nobody approving its steps. `/antibody:setup` asks, and an install that was never asked and has had no review for two days is asked in one session start. No answer means no. If a session runs `review --auto on` itself, antibody asks you first (in auto mode, Claude Code's own permission checks decide).
+- **It needs your yes, once.** The review uses your Claude usage and runs in Auto mode with nobody approving its steps. `/antibody:setup` asks, and an install that was never asked and has had no review for two days is asked in one session start. No answer means no. If a session runs `review --auto on` itself, or sets `"autoReview": true` in `config.json` with a file edit or a shell command that names both, antibody asks you first (in auto mode, Claude Code's own permission checks decide). A session can't switch that rule off. The rule reads what a call says, so a change made inside a script file isn't seen.
 - **It uses the `claude` command's own login,** not the desktop app's. If two reviews in a row write nothing, antibody tells you, and again each week while it lasts. `claude -p "hi"` in your own terminal shows whether the login works.
 - **Without an answer,** antibody reminds you in one session a week that the review hasn't run. After `antibody review --auto off` it doesn't. `"reviewReminder": false` in `config.json` turns off everything a session start says about reviews.
 

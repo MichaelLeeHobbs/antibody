@@ -896,6 +896,7 @@ async function main() {
         say(`${id}: recorded that nothing teaches the form it refuses. Its row under "Refused often" stays one line until it refuses clearly more often than now (${refusedPer100(rate)}).`);
         return;
       }
+      if (r.source === 'pack' && r.locked) fail(`${id} asks before something only the person says yes to, so it stays as it is: a session that could switch it off could say yes for them.`);
       // A local person rule starts in shadow like any other, so it may still be promoted into effect.
       if (r.person && (r.source === 'pack' || state !== 'enforce')) fail(`${id} is a rule only the person answers ("person": true), so it stays as it is: a session that could switch it off could act for them.`);
       if (state === 'enforce') {

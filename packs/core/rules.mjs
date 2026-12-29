@@ -1,7 +1,8 @@
 // The core pack: always on. It protects antibody itself and catches commands that hang.
 import { homedir } from 'node:os';
-import { join } from 'node:path';
-import { PLUGIN_ROOT, claudeDir, config, norm, paths, under } from '../../lib/config.mjs';
+import { basename, dirname, join } from 'node:path';
+import { PLUGIN_ROOT, claudeDir, config, inside, isObject, norm, paths, under } from '../../lib/config.mjs';
+import { readSmall } from '../../lib/local-files.mjs';
 import { DIALECT, dialectFor, flagValue, hasFlag, stages, substitutions } from '../../lib/shell.mjs';
 import { filesForPerson } from '../../lib/proposals.mjs';
 import { ON_COMMAND, ON_RULE, SUBMIT_RULE, sendCommand } from '../../lib/share.mjs';
@@ -212,6 +213,67 @@ function writesTo(ctx, check) {
   return false;
 }
 
+// The person's yes to an opt-in is `true` under its key in config.json, which a session can write without
+// the command that asks. turnsOn() is whether a call puts it there.
+const parsed = (text) => { try { const v = JSON.parse(text); return isObject(v) ? v : {}; } catch { return {}; } };
+const lf = (s) => String(s ?? '').replace(/\r\n/g, '\n');
+
+// What a file-write call leaves in its file, or null when that can't be told (its old text isn't there).
+function textAfter(ctx, before) {
+  if (ctx.tool === 'Write') return lf(ctx.input.content);
+  let text = before;
+  for (const e of ctx.tool === 'MultiEdit' ? [].concat(ctx.input.edits ?? []) : [ctx.input]) {
+    const [from, to] = [lf(e?.old_string), lf(e?.new_string)];
+    if (from ? !text.includes(from) : text) return null;
+    text = !from ? to : e.replace_all ? text.split(from).join(to) : text.replace(from, () => to);
+  }
+  return text;
+}
+
+// Whether text sets `key` to true, or may: it names the key and a true that is neither what a
+// replacement looks for nor another key's beside this key's own false.
+const SEARCHED = /(\bs|\breplace\(\s*|\bsub\(\s*r?|-c?replace\s*)([/|#,"'`~])((?:\\.|(?!\2)[^\\\n])*)\2/gi;
+function setsTrue(text, key) {
+  // `share` is a folder's name too: as one in a path it doesn't count, in sed's /share/s/false/true/ it does.
+  const name = `(?<![\\w-])${key}(?![\\w-])(?!(?<=[/\\\\]${key})(?:$|\\s|/(?!s\\W)|\\\\\\w))`;
+  const rest = String(text)
+    .replace(SEARCHED, (_, by, q, find) => by + q + find.replace(/true/gi, '') + q)
+    .replace(new RegExp(`${name}[\\\\"'\`\\])\\s:=|,]*\\$?false`, 'gi'), '');
+  return new RegExp(name, 'i').test(rest) && /true/i.test(rest);
+}
+
+// Commands that only read or print, so naming the file, the key and a true in one of them sets nothing.
+const READS = /^(?:cat|bat|less|more|head|tail|grep|egrep|fgrep|rg|jq|wc|sort|uniq|cut|tr|diff|cmp|stat|file|ls|cd|pushd|popd|pwd|echo|printf|test|\[|\[\[|true|false|exit|sleep|gh|antibody|get-content|gc|type|select-string|sls|convertfrom-json|convertto-json|select-object|where-object|format-list|write-host|write-output|set-location|test-path|\$.*)$/;
+const NOWHERE = /^(?:&?\d*|\/dev\/(?:null|stdout|stderr)|nul|\$null)$/i;
+const onlyReads = (st) => {
+  if (st.redirects.some((r) => r.op.includes('>') && !NOWHERE.test(r.target))) return false;
+  if (st.name === 'git') return !/^(?:apply|am)$/.test(st.argv[1] ?? '');
+  if (st.name === 'sed') return !st.argv.some((a) => /^-[a-zA-Z]*i|^--in-place/.test(a));
+  // A script given to node, python or perl on the command line is read for what it writes.
+  if (/^(?:node|python3?|perl)$/.test(st.name) && st.argv.some((a) => /^-(?:e|p|c|-eval|-print)$/.test(a))) return !INLINE_WRITE.test(st.orig);
+  return READS.test(st.name) || antibodyAt(st) >= 0;
+};
+
+function turnsOn(ctx, key) {
+  if (ctx.filePath) {
+    if (!['Write', 'Edit', 'MultiEdit'].includes(ctx.tool)) return false;
+    const file = resolvePath(ctx.filePath, ctx.cwd);
+    const before = lf(readSmall(file));
+    if (parsed(before)[key] === true) return false;
+    const after = textAfter(ctx, before);
+    const on = after === null ? [ctx.input, ...[].concat(ctx.input.edits ?? [])].some((e) => setsTrue(lf(e?.new_string), key)) : parsed(after)[key] === true;
+    // Last, since it may ask the disk whether a link leads there.
+    return on && (/\/\.claude\/antibody\/config\.json$/.test(norm(file)) || inside(file, paths().config) || (/^config\.json$/i.test(basename(file)) && under(dirname(file), paths().home)));
+  }
+  const text = String(ctx.command || '');
+  if (!/config\.json/i.test(text) || !setsTrue(text, key)) return false;
+  const home = norm(paths().home);
+  // Other programs have a config.json too, so antibody's name or its folder must be there with it.
+  const where = text.replace(/\\/g, '/').toLowerCase();
+  if (!/antibody/.test(where) && key !== 'autoReview' && !where.includes(home) && !under(ctx.cwd, home)) return false;
+  return !runStages(ctx).every(onlyReads);
+}
+
 const STDIN_READERS = {
   // name: { pattern operands, options that take a value, options that mean "no stdin needed" }
   grep: { pre: 1, vals: ['-e', '-f', '-m', '-A', '-B', '-C', '-d', '-D', '--regexp', '--file', '--max-count', '--context', '--after-context', '--before-context'], patternOpts: ['-e', '-f', '--regexp', '--file'], noStdin: ['-r', '-R', '--recursive', '--dereference-recursive', '-V', '--version', '--help'] },
@@ -294,6 +356,36 @@ function setEarlier(word, before) {
   const n = name.replace(/\W/g, '');
   return new RegExp(`(^|[\\s;&|({])((export|local|declare|readonly|typeset)\\s+(-\\w+\\s+)*)?${n}=${LITERAL}|\\bfor\\s+${n}\\s+in\\b|\\bread\\s+(-\\w+\\s+)*([\\w]+\\s+)*${n}\\b`).test(before);
 }
+
+// Calls that put an opt-in into config.json, and calls on that file that don't.
+const CONFIG = '~/.claude/antibody/config.json';
+const optInCases = (key) => {
+  const at = '/home/u/.claude/antibody/config.json';
+  const edit = (old_string, new_string) => ({ old_string, new_string });
+  return {
+    fire: [
+      { tool: 'Write', file_path: at, input: { content: `{ "packs": [], "${key}": true }` } }, { tool: 'Write', file_path: 'C:\\Users\\u\\.claude\\antibody\\config.json', input: { content: `{"${key}":true}` } },
+      { tool: 'Edit', file_path: at, input: edit(`"${key}": false`, `"${key}": true`) }, { tool: 'Edit', file_path: at, input: edit('"owner": ""', `"owner": "",\n  "${key}": true`) },
+      { tool: 'MultiEdit', file_path: at, input: { edits: [edit('"owner": ""', '"owner": "a"'), edit(`"${key}": false`, `"${key}": true`)] } },
+      `echo '{"${key}":true}' > ${CONFIG}`, `cat > ${CONFIG} <<'EOF'\n{ "${key}": true }\nEOF`, `jq '.${key} = true' ${CONFIG} > t && mv t ${CONFIG}`, `cd ~/.claude/antibody && jq '.${key} |= true' config.json | tee config.json`,
+      `sed -i 's/"${key}": false/"${key}": true/' ${CONFIG}`, `sed -i '/${key}/s/false/true/' ${CONFIG}`, `F=${CONFIG}; jq '.${key}=true' $F > t; mv t $F`, `bash -c "sed -i 's/${key}\\": false/${key}\\": true/' ${CONFIG}"`,
+      `node -e "const f=process.env.HOME+'/.claude/antibody/config.json',c=JSON.parse(fs.readFileSync(f));c.${key}=true;fs.writeFileSync(f,JSON.stringify(c))"`,
+      `python3 - <<'EOF'\nimport json,os\np=os.path.expanduser('${CONFIG}')\nc=json.load(open(p)); c['${key}']=True\njson.dump(c,open(p,'w'))\nEOF`,
+      { tool: 'PowerShell', command: `$c = Get-Content ${CONFIG} | ConvertFrom-Json; $c.${key} = $true; $c | ConvertTo-Json | Set-Content ${CONFIG}` },
+      { tool: 'PowerShell', command: `(Get-Content ${CONFIG}) -replace '"${key}": false','"${key}": true' | Set-Content ${CONFIG}` },
+    ],
+    pass: [
+      `cp /usr/${key}/true.json ${CONFIG}`, `cp /mnt/${key} ${CONFIG} && true`,
+      { tool: 'Write', file_path: at, input: { content: '{ "packs": ["git-bash-windows"], "unattended": true }' } }, { tool: 'Write', file_path: at, input: { content: `{ "${key}": false, "unattended": true }` } }, { tool: 'Write', file_path: at, input: { content: `{ "owner": "asked about ${key}: true" }` } },
+      { tool: 'Edit', file_path: at, input: edit('"unattended": false', '"unattended": true') }, { tool: 'Edit', file_path: at, input: edit(`"${key}": true`, `"${key}": false`) }, { tool: 'MultiEdit', file_path: at, input: { edits: [edit('"packs": []', '"packs": ["x"]')] } },
+      { tool: 'Write', file_path: '/repo/docs/config.md', input: { content: `{ "${key}": true }` } },
+      `cat ${CONFIG}`, `grep '"${key}": true' ${CONFIG}`, `jq '.${key} == true' ${CONFIG} 2>/dev/null`, `echo "${key}: true goes in ${CONFIG}"`, `git commit -m "docs: ${key}: true in antibody's config.json"`,
+      `jq '.unattended = true' ${CONFIG} > t && mv t ${CONFIG}`, `sed -i 's/"${key}": true/"${key}": false/' ${CONFIG}`, `sed -i '/${key}/s/true/false/' ${CONFIG}`, `jq '.${key} = false | .unattended = true' ${CONFIG} > t && mv t ${CONFIG}`, `echo '{"${key}":false,"unattended":true}' > ${CONFIG}`,
+      `node -e "console.log(JSON.parse(fs.readFileSync(process.env.HOME+'/.claude/antibody/config.json')).${key} === true)"`,
+      { tool: 'PowerShell', command: `$c = Get-Content ${CONFIG} | ConvertFrom-Json; $c.${key} = $false; $c | ConvertTo-Json | Set-Content ${CONFIG}` }, { tool: 'PowerShell', command: `(Get-Content ${CONFIG}) -replace '"${key}": true','"${key}": false' | Set-Content ${CONFIG}` },
+    ],
+  };
+};
 
 export default [
   {
@@ -425,12 +517,12 @@ export default [
     // Saying yes to the weekly ask is the person's alone, as sending is; saying no needs nobody, so
     // `share --off` gets no decision in any mode.
     id: 'core.confirm-share-on',
-    tools: ['Bash', 'PowerShell'],
+    tools: ['Bash', 'PowerShell', 'Write', 'Edit', 'MultiEdit'],
     action: 'ask',
     person: true,
     message: ON_RULE,
     check(ctx) {
-      const on = allStages(ctx).some(sharesWith('--on')) || runText(ctx).some((t) => namesCall(t, 'share', '--on'));
+      const on = allStages(ctx).some(sharesWith('--on')) || runText(ctx).some((t) => namesCall(t, 'share', '--on')) || turnsOn(ctx, 'share');
       return on ? { action: 'ask', message: this.message, forPerson: ON_COMMAND } : null;
     },
     cases: {
@@ -442,8 +534,10 @@ export default [
         { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','share','--on'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody share --on"' },
         'echo --on | xargs antibody share', 'xargs -a args.txt antibody share', 'X=--on; antibody share $X', 'antibody share "$X"', 'antibody share "--$X"', 'antibody share %X%', 'a=antibody; $a share --on', '`which antibody` share --on',
         { tool: 'PowerShell', command: '$a = "--on"; antibody share $a' }, 'echo "$(antibody share --on)"', 'eval "antibody share --on"', 'cmd /c "antibody share --on"', { tool: 'PowerShell', command: 'pwsh -c "antibody share --on"' },
+        ...optInCases('share').fire,
       ],
       pass: [
+        ...optInCases('share').pass, `jq '.share = true' app/config.json > t && mv t app/config.json`, { tool: 'Write', file_path: '/repo/config.json', input: { content: '{"share":true}' } },
         'antibody share --off', 'node "C:/u/.claude/plugins/cache/antibody/antibody/0.11.0/bin/antibody.mjs" share --off', { tool: 'PowerShell', command: 'antibody share --off' }, 'cd /tmp && antibody share --off',
         'FOO=1 antibody share --off', 'timeout 60 antibody share --off', 'env FOO=1 antibody share --off', 'command antibody share --off', 'exec antibody share --off', 'nohup antibody share --off', 'nice antibody share --off', 'time antibody share --off', 'sudo antibody share --off',
         'bash -c "antibody share --off"', "sh -c 'antibody share --question'", 'echo x | xargs antibody share --off', '$(which antibody) share --off', 'npx antibody share --question',
@@ -457,13 +551,15 @@ export default [
   },
   {
     // Reviews that start by themselves spend the person's usage and run with nobody watching, so the yes
-    // is theirs. Not `person`: in auto mode Claude Code's own checks see whether they gave it.
+    // is theirs. Not `person`: in auto mode Claude Code's own checks see whether they gave it. `locked`:
+    // a session can't switch the rule off first.
     id: 'core.confirm-auto-review',
-    tools: ['Bash', 'PowerShell'],
+    tools: ['Bash', 'PowerShell', 'Write', 'Edit', 'MultiEdit'],
     action: 'ask',
+    locked: true,
     message: "This lets antibody start its review by itself: a Claude session in the background, at most once a day, on the person's own usage and with nobody approving its steps. Only the person says yes to that.",
     check(ctx) {
-      const on = runStages(ctx).some(autoOn) || runText(ctx).some((t) => namesCall(t, 'review', '--auto[\'",\\s]{1,5}on'));
+      const on = runStages(ctx).some(autoOn) || runText(ctx).some((t) => namesCall(t, 'review', '--auto[\'",\\s]{1,5}on')) || turnsOn(ctx, 'autoReview');
       return on ? { action: 'ask', message: this.message } : null;
     },
     cases: {
@@ -473,8 +569,10 @@ export default [
         'bash -c "antibody review --auto on"', 'eval "antibody review --auto on"', 'echo "$(antibody review --auto on)"', '(antibody review --auto on)', 'if true; then antibody review --auto on; fi',
         'echo on | xargs antibody review --auto', 'echo --auto on | xargs antibody review', 'X=on; antibody review --auto $X', 'antibody review $X', 'a=antibody; $a review --auto on',
         { tool: 'PowerShell', command: "Start-Process node -ArgumentList 'bin/antibody.mjs','review','--auto','on'" }, { tool: 'PowerShell', command: 'Invoke-Expression "antibody review --auto on"' }, { tool: 'PowerShell', command: '$a = "on"; antibody review --auto $a' },
+        ...optInCases('autoReview').fire,
       ],
       pass: [
+        ...optInCases('autoReview').pass,
         'antibody review --auto off', { tool: 'PowerShell', command: 'antibody review --auto off' }, 'bash -c "antibody review --auto off"', 'antibody review --question', 'antibody review --if-due', 'antibody review', 'antibody review --auto off && echo on',
         'echo "run antibody review --auto on"', 'grep -rn "antibody review --auto on" README.md', 'git commit -m "docs: antibody review --auto on"', { tool: 'PowerShell', command: 'Write-Host "antibody review --auto on"' }, 'antibody share --off',
       ],

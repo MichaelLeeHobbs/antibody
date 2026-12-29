@@ -2,11 +2,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { CLI, HOOK, cli, pre, tempHome } from './helpers.mjs';
 import { REVIEW_QUESTION, reviewDue } from '../lib/due.mjs';
+import { ON_COMMAND, PERSON_DENY } from '../lib/share.mjs';
 import { cronPath, ifDueCommand, modeOf, parseCrontab, parseLaunchd } from '../lib/schedule.mjs';
 
 const HOUR = 36e5;
@@ -491,5 +492,49 @@ test('review --auto takes on or off, doctor names each state, and a session cann
   assert.equal(decision('antibody review --auto on', 'auto'), undefined, "left to Claude Code's own checks");
   assert.equal(decision('antibody review --auto on', 'bypassPermissions'), 'deny');
   assert.equal(decision('antibody review --auto off', 'bypassPermissions'), undefined);
+  m.done();
+});
+
+test('an opt-in written into config.json is asked about like its command, and other edits to the file pass', () => {
+  const m = settled();
+  const file = join(m.home, 'config.json');
+  const link = join(m.dir, 'linked');
+  symlinkSync(m.home, link, 'junction');
+  for (const [key, rule] of [['autoReview', 'core.confirm-auto-review'], ['share', 'core.confirm-share-on']]) {
+    const answer = (tool, input, mode = 'default') => pre(m, tool, { file_path: file, ...input }, { permission_mode: mode });
+    const asked = (tool, input) => { const r = answer(tool, input); return r?.permissionDecision === 'ask' && r.permissionDecisionReason.includes(rule); };
+    writeFileSync(file, `{\r\n  "packs": [],\r\n  "${key}": false\r\n}\r\n`);
+    const on = { old_string: 'false', new_string: 'true' };
+    assert.ok(asked('Edit', on), 'the edit alone does not name the setting');
+    assert.ok(asked('Edit', { old_string: `[],\n  "${key}": false`, new_string: `["x"],\n  "${key}": true` }), 'line ends as the tool compares them');
+    assert.ok(asked('MultiEdit', { edits: [{ old_string: 'false', new_string: 'maybe' }, { old_string: 'maybe', new_string: 'true' }] }));
+    assert.ok(asked('Write', { content: `{"${key[0]}\\u00${key.charCodeAt(1).toString(16)}${key.slice(2)}": true}` }), 'the key as JSON reads it');
+    assert.ok(asked('Edit', { ...on, file_path: join(link, 'config.json') }), 'by another road to the same file');
+    assert.ok(!asked('Edit', { old_string: '[]', new_string: '["windows-orphans"]' }));
+    assert.ok(!asked('Write', { content: `{"${key}": false, "unattended": true}` }));
+    assert.ok(!asked('Write', { content: `{"x": {"${key}": true}}` }), 'only the setting itself');
+    assert.ok(!asked('Write', { file_path: join(m.dir, 'config.json'), content: `{"${key}": true}` }), 'another program\'s file');
+    assert.equal(answer('Edit', on, 'bypassPermissions').permissionDecision, 'deny');
+    const auto = answer('Edit', on, 'auto');
+    if (key === 'share') assert.ok(auto.permissionDecisionReason.endsWith(PERSON_DENY(ON_COMMAND)));
+    else assert.deepEqual([auto.permissionDecision, /core\.confirm-auto-review/.test(auto.additionalContext)], [undefined, true]);
+    // The person said yes already: a change to something else in the file is no new yes.
+    writeFileSync(file, `{"packs": [], "${key}": true}`);
+    assert.equal(answer('Write', { content: `{"packs": ["windows-orphans"], "${key}": true}` }), null);
+  }
+  m.done();
+});
+
+test('the rule that asks before reviews run by themselves cannot be switched off first', () => {
+  const m = settled();
+  for (const sub of ['retire', 'demote', 'promote']) {
+    const r = cli(m.env, 'rule', sub, 'core.confirm-auto-review');
+    assert.equal(r.code, 1, sub);
+    assert.match(r.err, /core\.confirm-auto-review asks before something only the person says yes to/);
+  }
+  for (const by of [{ ruleState: { 'core.confirm-auto-review': 'retired' } }, { ruleState: { 'core.confirm-auto-review': 'shadow' } }, { packs: 'nocore' }]) {
+    writeFileSync(join(m.home, 'config.json'), JSON.stringify(by));
+    assert.equal(pre(m, 'Bash', { command: 'antibody review --auto on' })?.permissionDecision, 'ask', JSON.stringify(by));
+  }
   m.done();
 });

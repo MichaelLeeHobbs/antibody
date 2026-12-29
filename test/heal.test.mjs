@@ -191,7 +191,7 @@ test('apply: refuses stale patches and protected targets, and puts files back wh
   const stale = cli(h.env, 'apply', '2026-11-05', '1');
   assert.equal(stale.code, 1);
   assert.match(stale.err, /found 0 times, not once; the file changed since the review/);
-  for (const [n, file] of [[2, '~/.claude/settings.json'], [3, '~/.claude/plugins/cache/antibody/x.mjs'], [4, 'events.jsonl'], [5, '../../outside.txt'], [6, 'C:/Windows/x.txt']]) {
+  for (const [n, file] of [[2, '~/.claude/settings.json'], [3, '~/.claude/plugins/cache/antibody/x.mjs'], [4, 'events.jsonl'], [5, '../../outside.txt'], [6, 'C:/Windows/x.txt'], [7, 'config.json']]) {
     proposal(home, n, { title: 't', edits: [{ file, find: 'a', replace: 'b' }] });
     const r = cli(h.env, 'apply', '2026-11-05', String(n));
     assert.equal(r.code, 1, file);
