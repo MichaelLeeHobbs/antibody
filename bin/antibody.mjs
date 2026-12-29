@@ -23,7 +23,7 @@ import { CHANGED, NEEDS_AS, NOT_DRAFT, NOT_SET_UP, OFF_DONE, ON_DONE, POSTING, S
 import { claimReview, failingReviews, overdue, readRun, reviewDue, reviewQuestion, runReview, setAutoReview } from '../lib/due.mjs';
 import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChecks } from '../lib/proposals.mjs';
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
-import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, readState, refresh, seenVersion } from '../lib/update.mjs';
+import { CHANGELOG, CONFIRM, REPO, UPDATE, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, readState, refresh, seenVersion } from '../lib/update.mjs';
 
 const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
 const args = process.argv.slice(2);
@@ -73,9 +73,10 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
                                         up, and puts everything back if antibody test gets worse
   update-check                          look for a newer release now (antibody also looks once a
                                         day at session start; "updateCheck": false turns it off)
-  whats-new [--all] [--seen]            the changelog since the release you last confirmed (--all:
-                                        every release); --seen confirms you've read it, which stops
-                                        the notice that otherwise shows at every session start
+  whats-new [--all] [--seen]            the changelog since the release you last confirmed, or of
+                                        the last update if it needed nothing from you (--all: every
+                                        release); --seen confirms you've read it, which stops the
+                                        notice a step by hand shows at every session start
   bug [--event <id>] [--issue <id>] [--out <file>]
                                         draft a bug report about antibody itself, with your
                                         version and setup; home paths and secrets are taken out
@@ -609,7 +610,7 @@ async function main() {
         say(`Marked antibody ${have}'s notes as read; the what's-new notice stops showing.`);
         return;
       }
-      const since = flag('--all') ? '0.0.0' : seenVersion();
+      const since = flag('--all') ? '0.0.0' : notesSince(have);
       const list = changes(since, have);
       if (!list.length) { say(`Nothing new since ${since}. antibody whats-new --all shows every release.`); return; }
       say(list.map((c) => c.text).join('\n\n'));

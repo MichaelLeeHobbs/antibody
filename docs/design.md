@@ -194,6 +194,7 @@ The hook swallows every error and exits 0, so a crash never breaks a session. Th
 
 A release can need a step by hand, and that notice shows at every session start until the person confirms it. So it matters where "since" begins for someone who never confirmed anything.
 
+- **An update with nothing to do says nothing.** The person has just run it, or chose auto-update. The session start records the version as seen, and the one before it as `updatedFrom` in `state/update.json`, so `antibody whats-new` still shows what the last update changed, as often as it is asked. `whats-new --seen` clears that, and the next such update replaces it.
 - **An install begins at the version that logs its first event.** `append()` writes it to `state/update.json` before it creates the log, so it holds for a person who never ran setup. A log that `rotate` is moving aside at that moment is not a new install.
 - **An older install is dated by its log.** One with a log and no recorded version gets the newest release from before the day of its oldest event, rotated files included. A release of that same day may have come after the install, and an extra notice costs less than a missed step, so it is told about that one.
 

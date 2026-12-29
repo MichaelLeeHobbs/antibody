@@ -699,9 +699,9 @@ const SESSION_ENV = /^(?:CLAUDECODE|CLAUDE_(?:PID|PROJECT_DIR|ENV_FILE)|CLAUDE_C
 // Started from the data folder: a process that sits in the session's folder keeps Windows from deleting it.
 const startReview = () => background(['review', '--if-due'], { cwd: paths().home, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !SESSION_ENV.test(k))) });
 
-// Tell the person what's new since an update they haven't confirmed, about a newer release, and about
-// reviews. The update check itself runs in its own process, at most once a day, so a slow network never holds up the session; what it
-// finds shows at the next start.
+// Tell the person about a step by hand they haven't confirmed since an update, about a newer release,
+// and about reviews. The update check itself runs in its own process, at most once a day, so a slow
+// network never holds up the session; what it finds shows at the next start.
 async function sessionStart(input) {
   let learned = { text: null, chars: 0 };
   try {

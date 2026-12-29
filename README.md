@@ -115,7 +115,7 @@ claude plugin update antibody@antibody
 
 Then start a new Claude session (or run `/reload-plugins`) so the new version loads. Your data folder, settings and learned rules carry over.
 
-If a release needs something from you, the next session start says what, and keeps saying it until you confirm. Releases from before you installed antibody are never mentioned. Once it's done, tell Claude (antibody asks you to approve that), or run the `whats-new --seen` command the notice prints. Every release is listed in [CHANGELOG.md](CHANGELOG.md); "By hand" there is that step.
+If a release needs something from you, the next session start says what, and keeps saying it until you confirm. If it needs nothing, antibody says nothing; `antibody whats-new`, from Claude, shows what the last update changed. Releases from before you installed antibody are never mentioned. Once it's done, tell Claude (antibody asks you to approve that), or run the `whats-new --seen` command the notice prints. Every release is listed in [CHANGELOG.md](CHANGELOG.md); "By hand" there is that step.
 
 <details>
 <summary>How the update check works</summary>
@@ -321,7 +321,7 @@ antibody only fixes Claude's own failures. When something is really a bug in you
 - `export`, `schedule`;
 - `review --auto on|off` and `review --question`: whether the review may run by itself, and the one question about it (see "The review runs by itself");
 - `review --if-due`: start the review only when one is due (see "A machine nobody sits at");
-- `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, and `--seen` to confirm them;
+- `update-check`, `whats-new [--all] [--seen]`: the release notes since the release you last confirmed, or of the last update if it needed nothing from you, and `--seen` to confirm them;
 - `bug`: draft a bug report about antibody, and file it with `gh` (see below);
 - `share [--days N] [--out <file>]` and `share --submit <file> --as <login>`: draft a field report and send it (see "Field reports").
 - `share --on`, `share --off` and `share --question`: turn the weekly ask to send a field report on or off, and the one question whether to (see "When you are asked").

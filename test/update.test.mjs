@@ -241,19 +241,43 @@ test('what\'s new with a step by hand shows in every session until the person co
   h.done();
 });
 
-test('what\'s new with nothing by hand shows once; a fresh install has nothing to catch up on', () => {
+test('an update with nothing by hand says nothing; a fresh install has nothing to catch up on', () => {
   const h = tempHome();
   const home = h.env.ANTIBODY_HOME;
   let env = fakePlugin(h, '0.7.0', LOG);
   writeState(h, { seenVersion: '0.6.0' });
-  assert.match(start(env).systemMessage, /updated to 0\.7\.0 \(from 0\.6\.0\); nothing to do by hand/);
-  assert.equal(start(env), null, 'shown once');
+  writeFileSync(join(home, 'state', 'share.json'), JSON.stringify({ question: new Date().toISOString() }));
+  assert.equal(start(env), null);
+  assert.equal(JSON.parse(readFileSync(join(home, 'state', 'update.json'), 'utf8')).seenVersion, '0.7.0', 'and is recorded as seen');
   rmSync(home, { recursive: true });
   assert.equal(start(env), null, 'no data folder, no notice');
   assert.equal(cli(env, 'init').code, 0);
   assert.equal(start(env).systemMessage, QUESTION, 'init counts as caught up: the field report question is all a new data folder hears');
   env = fakePlugin(h, '0.8.0', LOG.replace('## Unreleased', '## 0.8.0 (2027-01-01)'));
   assert.match(start(env).systemMessage, /^antibody is now 0\.8\.0 and has a step for you: later\.\n/);
+  h.done();
+});
+
+test('whats-new shows what the last update changed after a start that said nothing about it', () => {
+  const h = tempHome();
+  const shown = (env) => [...cli(env, 'whats-new').out.matchAll(/^## (\S+)/gm)].map((m) => m[1]);
+  writeState(h, { seenVersion: '0.6.0' });
+  writeFileSync(join(h.env.ANTIBODY_HOME, 'state', 'share.json'), JSON.stringify({ question: new Date().toISOString() }));
+  let env = fakePlugin(h, '0.7.0', LOG);
+  for (let i = 0; i < 2; i++) assert.equal(start(env), null);
+  for (let i = 0; i < 2; i++) assert.deepEqual(shown(env), ['0.7.0'], `asked ${i + 1} time(s)`);
+  // The next update, again with nothing to do: before a session start and after it.
+  const eight = LOG.replace(/## Unreleased[\s\S]*?later\./, '## 0.8.0 (2027-01-01)\r\n\r\n- eight\r\n\r\nBy hand: nothing.');
+  env = fakePlugin(h, '0.8.0', eight);
+  assert.deepEqual(shown(env), ['0.8.0']);
+  assert.equal(start(env), null);
+  assert.deepEqual(shown(env), ['0.8.0'], 'the last update only');
+  // Then one with a step: told until confirmed, and nothing is left to show after that.
+  env = fakePlugin(h, '0.9.0', eight.replace('## 0.8.0', '## 0.9.0 (2027-02-01)\r\n\r\nBy hand: run the nine.\r\n\r\n## 0.8.0'));
+  for (let i = 0; i < 2; i++) assert.match(start(env).systemMessage, /has a step for you: run the nine\./);
+  assert.deepEqual(shown(env), ['0.9.0']);
+  assert.equal(cli(env, 'whats-new', '--seen').code, 0);
+  assert.match(cli(env, 'whats-new').out, /Nothing new since 0\.9\.0/);
   h.done();
 });
 
