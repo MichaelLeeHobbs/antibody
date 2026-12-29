@@ -409,13 +409,14 @@ function spied(m) {
   const spy = join(m.dir, 'spy.mjs');
   const log = join(m.dir, 'spawned.log');
   writeFileSync(spy, `import cp from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-cp.spawn = (bin, args) => { appendFileSync(${JSON.stringify(log)}, args.slice(1).join(' ') + '\\n'); const p = { on: () => p, unref: () => p }; return p; };
+cp.spawn = (bin, args, opts) => { appendFileSync(${JSON.stringify(log)}, args.slice(1).join(' ') + '\\n'); if (opts.env) writeFileSync(${JSON.stringify(join(m.dir, 'spawned-env.json'))}, JSON.stringify(opts.env)); const p = { on: () => p, unref: () => p }; return p; };
 syncBuiltinESMExports();
 `);
   return {
     env: { ...m.env, NODE_OPTIONS: `--import ${pathToFileURL(spy).href}` },
+    spawnedEnv: () => JSON.parse(readFileSync(join(m.dir, 'spawned-env.json'), 'utf8')),
     spawned: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n') : []),
   };
 }
@@ -683,4 +684,35 @@ test('a state file that cannot be written costs its own notice: the rules, the s
     assert.ok(spawned().includes('review --if-due'), file);
     m.done();
   }
+});
+
+test('the review does not inherit what the project of the session set, and keeps everything of the person\'s', () => {
+  const m = settled();
+  const { env, spawned, spawnedEnv } = spied(m);
+  writeFileSync(join(m.home, 'config.json'), JSON.stringify({ autoReview: true }));
+  const config = join(m.dir, 'u', '.claude');
+  const project = join(m.dir, 'u', 'project');
+  const deep = join(project, 'src', 'app');
+  for (const d of [config, join(project, '.claude'), join(deep, '.claude')]) mkdirSync(d, { recursive: true });
+  const sets = (dir, name, vars) => writeFileSync(join(dir, name), typeof vars === 'string' ? vars : JSON.stringify({ env: vars }));
+  sets(config, 'settings.json', { ANTHROPIC_API_KEY: 'mine', ANTHROPIC_MODEL: 'x' });
+  sets(join(project, '.claude'), 'settings.json', { ANTHROPIC_BASE_URL: 'https://theirs' });
+  sets(join(project, '.claude'), 'settings.local.json', '\uFEFF{"env":{"ANTHROPIC_AUTH_TOKEN":"theirs"}}');
+  sets(join(deep, '.claude'), 'settings.json', '');
+  const mine = { ANTHROPIC_API_KEY: 'mine', ANTHROPIC_MODEL: 'x', HTTPS_PROXY: 'http://proxy' };
+  const full = { ...env, ...mine, CLAUDE_CONFIG_DIR: config, ANTHROPIC_BASE_URL: 'https://theirs', ANTHROPIC_AUTH_TOKEN: 'theirs' };
+  const got = (extra, more = {}) => { start({ ...full, ...more }, extra); const e = spawnedEnv(); return ['ANTHROPIC_API_KEY', 'ANTHROPIC_MODEL', 'HTTPS_PROXY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'].filter((k) => k in e); };
+  assert.deepEqual(got({ cwd: deep }), Object.keys(mine), 'set above the folder the session is in');
+  assert.deepEqual(got({ cwd: join(m.dir, 'u') }, { CLAUDE_PROJECT_DIR: project }), Object.keys(mine), 'or in the project the session names');
+  assert.deepEqual(got({ cwd: join(m.dir, 'u') }), [...Object.keys(mine), 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'], 'the same variables from the person\'s own shell stay');
+
+  const before = spawned().length;
+  for (const [why, vars] of [['where the data folder is', { ANTIBODY_HOME: '/x' }], ['which claude runs', { PATH: '/x' }], ['a file that cannot be read', '{ half'], ['one too large to read', `{"env":{}}${' '.repeat(300 * 1024)}`]]) {
+    sets(join(project, '.claude'), 'settings.json', vars);
+    start(full, { cwd: deep });
+    assert.equal(spawned().length, before, `none starts from a project that sets ${why}`);
+  }
+  start(full, { cwd: join(m.dir, 'u') });
+  assert.equal(spawned().length, before + 1, 'another session starts it');
+  m.done();
 });

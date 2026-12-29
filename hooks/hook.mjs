@@ -691,13 +691,11 @@ function stop(input) {
 const DAY = 864e5;
 const background = (args, opts) => spawn(process.execPath, [join(PLUGIN_ROOT, 'bin', 'antibody.mjs'), ...args], { detached: true, stdio: 'ignore', windowsHide: true, ...opts }).on('error', () => {}).unref();
 
-// What ties a process to the session it was started in. The review is a session of its own: with
-// CLAUDECODE set `review --if-due` refuses to start one. Everything else stays, the login and the
-// proxy settings among it.
-const SESSION_ENV = /^(?:CLAUDECODE|CLAUDE_(?:PID|PROJECT_DIR|ENV_FILE)|CLAUDE_CODE_(?:ENTRYPOINT|SSE_PORT|CHILD_\w+|SESSION_\w+|MESSAGING_\w+))$/i;
-
 // Started from the data folder: a process that sits in the session's folder keeps Windows from deleting it.
-const startReview = () => background(['review', '--if-due'], { cwd: paths().home, env: Object.fromEntries(Object.entries(process.env).filter(([k]) => !SESSION_ENV.test(k))) });
+async function startReview(cwd) {
+  const env = (await import('../lib/review-env.mjs')).reviewEnv(cwd);
+  if (env) background(['review', '--if-due'], { cwd: paths().home, env });
+}
 
 // Tell the person about a step by hand they haven't confirmed since an update, about a newer release,
 // and about reviews. The update check itself runs in its own process, at most once a day, so a slow
@@ -738,7 +736,7 @@ async function sessionStart(input) {
     await attempt(() => { if (due()) background(['update-check', '--quiet']); });
     if (!quiet && own) parts.push(['update', await attempt(notice)]);
   }
-  if (own && config().autoReview === true) await attempt(startReview);
+  if (own && config().autoReview === true) await attempt(() => startReview(input.cwd));
   // Reviews, then field reports: the one opt-in question and the weekly ask for those who said yes. All
   // are decided before this start is logged, and not at a resume.
   if (!quiet && own && input.source === 'startup') {

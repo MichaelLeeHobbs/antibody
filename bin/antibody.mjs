@@ -1195,7 +1195,7 @@ async function main() {
           fail(`Nothing changed: ${e.message}`);
         }
         say(answer === 'on'
-          ? `The review now runs by itself: a new session starts it in the background, at most once a day and only when there is something to review. It uses the claude CLI's own login, so check that \`claude -p "hi"\` works in a terminal. If you scheduled the review yourself, you can remove that. Off again: ${CLI} review --auto off`
+          ? `The review now runs by itself: a new session starts it in the background, at most once a day and only when there is something to review. It uses the login of the claude command in your terminal, not the desktop app's, so check that \`claude -p "hi"\` works there. An API key, token or gateway from your own environment or settings is used too; one that a project's .claude settings set is not. If you scheduled the review yourself, you can remove that. Off again: ${CLI} review --auto off`
           : 'antibody won\'t start the review by itself or remind you about it. /antibody:review still runs one, and so does a schedule of your own.');
         return;
       }
