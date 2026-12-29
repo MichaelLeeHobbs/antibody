@@ -177,8 +177,8 @@ test('a scheduled review is known by its session in the data folder: none starts
 });
 
 test("the review's prompt claims the run before anything else", () => {
-  const steps = readFileSync(join(ROOT, 'commands', 'review.md'), 'utf8').split('\n## Steps\n')[1];
-  assert.ok(steps.indexOf('$CLI review --claim') < steps.indexOf('$CLI doctor'));
+  const steps = readFileSync(join(ROOT, 'commands', 'review.md'), 'utf8').split(/\r?\n## Steps\r?\n/)[1];
+  assert.match(steps, /\$CLI review --claim[\s\S]*\$CLI doctor/);
   const h = tempHome();
   assert.equal(cli(h.env, 'review', '--claim').code, 0);
   assert.ok(!existsSync(h.env.ANTIBODY_HOME), 'nothing is created before setup');
