@@ -397,7 +397,7 @@ test('the question comes once, to an install with no review in two days, and an 
     assert.equal(cli(m.env, 'review', '--auto', answer).code, 0);
     m.ran({ started: ago(0) });
     m.notices({ asked: undefined, toldAt: ago(30 * DAY) });
-    assert.equal(m.says(), '', answer);
+    assert.equal(start(spied(m).env), '', answer);
   }
   m.done();
 });
