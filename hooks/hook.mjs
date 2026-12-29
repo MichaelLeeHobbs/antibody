@@ -734,7 +734,7 @@ async function sessionStart(input) {
   const own = setUp && !input.agent_id && isRealTraffic(input) && !(typeof input.cwd === 'string' && inside(input.cwd, paths().home));
   if (checkEnabled()) {
     await attempt(() => { if (due()) background(['update-check', '--quiet']); });
-    if (!quiet && own) parts.push(['update', await attempt(notice)]);
+    if (own) parts.push(['update', await attempt(() => notice(Date.now(), quiet))]);
   }
   if (own && config().autoReview === true) await attempt(() => startReview(input.cwd));
   // Reviews, then field reports: the one opt-in question and the weekly ask for those who said yes. All

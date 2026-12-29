@@ -3,7 +3,7 @@
 import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { PLUGIN_ROOT, claudeDir, config, ensureDir, isObject, lastReview, learnedText, paths, pluginDisabled, readUserConfig, updateUserConfig, writeWhole } from '../lib/config.mjs';
 import { RULE_HITS, failures, issueRows, ruleHits } from '../lib/counts.mjs';
 import { BOOKKEEPING, NOTE_TYPES, append, commandHead, dismissedBy, isEventId, noteType, notesByTarget, parseNote, printedBy, readEvents, redact, scrub, signature } from '../lib/events.mjs';
@@ -25,7 +25,7 @@ import { diff, filesForPerson, listProposals, loadProposal, repoFixEntry, runChe
 import { helperRefs, namesSharedBin, ownBinShown, planMove } from '../lib/helpers.mjs';
 import { FORCE_SAID, NOT_KNOWN, autoUpdate, autoUpdateChoice, recordForce, updatesBlockedBy, withAutoUpdate } from '../lib/auto-update.mjs';
 import { backUp, readSettings, saveSettings, settingsFile } from '../lib/settings.mjs';
-import { CONFIRM, REPO, TRADE_OFF, TURN_ON, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notesSince, outNow, readState, refresh, seenVersion } from '../lib/update.mjs';
+import { CONFIRM, REPO, TRADE_OFF, TURN_ON, UPDATE_COMMANDS, changes, checkEnabled, compareVersions, installedVersion, markSeen, notArriving, notesSince, outNow, readState, refresh, seenVersion } from '../lib/update.mjs';
 
 const CLI = `node "${join(PLUGIN_ROOT, 'bin', 'antibody.mjs').replace(/\\/g, '/')}"`;
 const args = process.argv.slice(2);
@@ -63,13 +63,13 @@ const HELP = `antibody: learn from Claude's own tool failures and stop them recu
   auto-update on|off                    whether Claude Code installs new antibody versions by
                                         itself (off until you turn it on); sets it for antibody's
                                         marketplace in settings.json, which it backs up first.
-                                        Run it yourself, never from a Claude session
+                                        Run it yourself: it does nothing from a Claude session
   permissions [--apply] [--no-auto-update] [--file <path>]
                                         show the permission entries settings.json is missing, and
                                         the learned.md line if CLAUDE.md lacks it; --apply adds
                                         them (backs each file up first) and turns auto-update on,
                                         unless you turned it off or add --no-auto-update. Run it
-                                        yourself: a Claude session is asked before it can apply
+                                        yourself: it changes nothing from a Claude session
   doctor [--online]                     check the install: data folder, packs, rules, whether the
                                         scheduled review can write its files, the helper scripts
                                         antibody's files name, the plugin's files against the
@@ -359,6 +359,9 @@ function permissionEntries() {
   };
 }
 
+// The allow entry for `antibody` would otherwise let any session change them unasked.
+const notInClaude = (command) => { if (process.env.CLAUDECODE) fail(`Nothing changed: your settings are yours to change, not a Claude session's. Run this in your own terminal:\n  ${CLI} ${command}`); };
+
 // The CLAUDE.md line that loads learned.md into every session. Any @-import of antibody's learned.md counts.
 // Claude Code reads ~ there as the home folder, so a config folder elsewhere needs the full path. An import
 // ends at a space unless a backslash is in front of it.
@@ -410,6 +413,7 @@ async function main() {
     case 'auto-update': {
       const [answer] = args;
       if (args.length !== 1 || !['on', 'off'].includes(answer)) fail(`Usage: ${CLI} auto-update on|off`);
+      notInClaude(`auto-update ${answer}`);
       const on = answer === 'on';
       const file = settingsFile();
       let settings;
@@ -420,7 +424,8 @@ async function main() {
       } catch (e) {
         fail(e.message);
       }
-      const force = on && next?.env !== settings.env;
+      // Also when only the variable is left to add or take out.
+      const force = Boolean(next) && next.env !== settings.env;
       if (autoUpdateChoice(settings) === on && !force) say(`Auto-update is ${answer} for antibody already. Nothing changed.`);
       else {
         if (!next) fail(NOT_KNOWN);
@@ -428,7 +433,7 @@ async function main() {
         recordForce(settings, next);
         if (backup) say(`Backed up to ${backup}`);
         say(`Auto-update is ${answer} for antibody now (${file}). ${on ? `${TRADE_OFF} Off again: ${CLI} auto-update off` : `antibody says when a new version is out. On again: ${TURN_ON}`}`);
-        if (force) say(FORCE_SAID);
+        if (on && force) say(FORCE_SAID);
       }
       const by = on && updatesBlockedBy(settings);
       if (by) say(`But ${by} is set, which keeps Claude Code from updating any plugin by itself. Unset it, or set FORCE_AUTOUPDATE_PLUGINS=1.`);
@@ -439,6 +444,7 @@ async function main() {
       const apply = flag('--apply');
       const auto = !flag('--no-auto-update');
       const file = opt('--file') || settingsFile();
+      if (apply) notInClaude('permissions --apply');
       let settings;
       try { settings = readSettings(file); } catch (e) { fail(e.message); }
       const perms = settings.permissions || {};
@@ -465,9 +471,12 @@ async function main() {
       }
       if (needImport) say(`  + ${md}: ${importLine()}`);
       let updating = null;
-      if (auto && autoUpdateChoice(settings) === undefined) {
+      const chosen = autoUpdateChoice(settings);
+      // Claude Code reads it from the person's own settings only. Any no of theirs stands.
+      if (auto && resolve(file) === resolve(settingsFile()) && chosen !== false && !updatesBlockedBy(settings)) {
         try { updating = withAutoUpdate(settings, true); } catch (e) { fail(e.message); }
-        say(updating ? `  + auto-update for antibody. ${TRADE_OFF} To leave it out: --no-auto-update${updating.env !== settings.env ? `\n    ${FORCE_SAID}` : ''}` : 'Auto-update stays as it is: Claude Code lists no marketplace named antibody here.');
+        if (chosen && updating?.env === settings.env) updating = null;
+        else say(updating ? `  + auto-update for antibody. ${TRADE_OFF} To leave it out: --no-auto-update${updating.env !== settings.env ? `\n    ${FORCE_SAID}` : ''}` : 'Auto-update stays as it is: Claude Code lists no marketplace named antibody here.');
       }
       if (stale.length) {
         say('These entries name one plugin version\'s path and stop matching after an update. "Bash(antibody *)" covers them; remove them by hand if you like:');
@@ -611,7 +620,9 @@ async function main() {
       else ok(`antibody ${have}${u.checkedAt ? `, latest as of ${u.checkedAt.slice(0, 10)}${u.error ? ` (last check failed: ${u.error})` : ''}` : ''}`);
       const auto = autoUpdate();
       const blocked = updatesBlockedBy();
-      if (auto === 'on') ok(`auto-update is on for antibody: new versions arrive by themselves (off: ${CLI} auto-update off)`);
+      const behind = notArriving();
+      if (behind) warn(`auto-update is on for antibody, but nothing newer has arrived in ${behind} days, so it doesn't seem to be working. To update by hand, run the two commands above`);
+      else if (auto === 'on') ok(`auto-update is on for antibody: new versions arrive by themselves (off: ${CLI} auto-update off)`);
       else if (auto === 'unset') say(`note  auto-update is off for antibody, as it is until you turn it on. ${TRADE_OFF} In your own terminal: ${TURN_ON}`);
       else say(`note  auto-update is off for antibody (${blocked ? `${blocked} is set` : 'you turned it off'})${blocked ? '' : `; on: ${TURN_ON}`}`);
       const todo = changes(seenVersion(), have).filter((c) => c.byHand);

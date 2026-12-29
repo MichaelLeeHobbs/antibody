@@ -145,6 +145,21 @@ test('a claim that cannot be written does not cost the review', () => {
   const m = machine();
   mkdirSync(join(m.home, 'state', 'review-claim.json', 'x'), { recursive: true });
   assert.match(claimAs(m, 'a').out, /^Go on/);
+  m.events({ kind: 'failure', ts: ago(HOUR) });
+  const r = m.ifDue();
+  assert.equal(r.code, 0, r.err);
+  assert.equal(m.runs().length, 1, 'nor the one antibody starts');
+  m.done();
+});
+
+test('doctor still warns right after a review that failed: its session in the data folder is over', () => {
+  const m = machine();
+  const min = 60000;
+  m.events({ kind: 'failure', ts: ago(3 * HOUR) }, { kind: 'session', ts: ago(9 * min), session_id: 'r', cwd: m.home });
+  m.ran({ started: ago(10 * min), finished: ago(5 * min), ok: false, misses: 3 });
+  assert.match(cli(m.env, 'doctor').out, /WARN  the last 3 reviews antibody started ended without writing one/);
+  m.events({ kind: 'session', ts: ago(2 * min), session_id: 'by-hand', cwd: m.home });
+  assert.match(cli(m.env, 'doctor').out, /ok    a review is running now \(started 2 minute/);
   m.done();
 });
 

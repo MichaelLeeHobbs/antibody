@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOOK, ROOT, cli, pre, tempHome } from './helpers.mjs';
 import { autoUpdate } from '../lib/auto-update.mjs';
@@ -145,6 +145,79 @@ test('permissions --apply turns it on and says so first, unless told not to or t
   }
 });
 
+test('permissions --apply leaves auto-update alone where every update is off, and in any file but the person\'s settings', () => {
+  const no = install({ settings: { env: { DISABLE_UPDATES: '1' } } });
+  assert.doesNotMatch(cli(no.env, 'permissions', '--apply').out, /auto-update/i);
+  assert.equal(no.read().extraKnownMarketplaces, undefined);
+  no.done();
+  const h = install({ settings: {} });
+  const other = join(h.dir, 'other.json');
+  writeFileSync(other, '{}');
+  assert.doesNotMatch(cli(h.env, 'permissions', '--apply', '--file', other).out, /auto-update/i);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(other, 'utf8'))), ['permissions']);
+  assert.ok(!existsSync(join(h.env.ANTIBODY_HOME, 'state', 'auto-update.json')));
+  h.done();
+});
+
+test('neither command changes the settings from inside a Claude session', () => {
+  const h = install({ settings: { model: 'm' } });
+  for (const c of [['auto-update', 'on'], ['auto-update', 'off'], ['permissions', '--apply']]) {
+    const r = cli({ ...h.env, CLAUDECODE: '1' }, ...c);
+    assert.equal(r.code, 1);
+    assert.match(r.err, new RegExp(`Nothing changed[\\s\\S]*in your own terminal:\\n  node ".*" ${c.join(' ')}`));
+  }
+  assert.equal(cli({ ...h.env, CLAUDECODE: '1' }, 'permissions').code, 0, 'looking is fine');
+  assert.deepEqual(h.read(), { model: 'm' });
+  assert.equal(h.backups(), 0);
+  h.done();
+});
+
+test('off takes out the variable antibody added also when auto-update was already turned off some other way', () => {
+  const h = install({ settings: {} });
+  cli(h.env, 'auto-update', 'on');
+  const s = h.read();
+  s.extraKnownMarketplaces.antibody.autoUpdate = false;
+  h.put(h.file, s);
+  assert.doesNotMatch(cli(h.env, 'auto-update', 'off').out, /Nothing changed/);
+  assert.equal(h.read().env, undefined);
+  assert.match(cli(h.env, 'auto-update', 'off').out, /off for antibody already\. Nothing changed/);
+  h.done();
+  const zero = install({ settings: { env: { FORCE_AUTOUPDATE_PLUGINS: '0' } } });
+  for (const c of ['on', 'off']) cli(zero.env, 'auto-update', c);
+  assert.equal(zero.read().env.FORCE_AUTOUPDATE_PLUGINS, '0', 'their own value stays');
+  zero.done();
+});
+
+test('the settings stay as private as they were', { skip: process.platform === 'win32' && 'Windows has no file modes' }, () => {
+  const h = install({ settings: { env: { KEY: 'x' } } });
+  for (const mode of [0o600, 0o644]) {
+    chmodSync(h.file, mode);
+    cli(h.env, 'auto-update', mode === 0o600 ? 'on' : 'off');
+    assert.equal(statSync(h.file).mode & 0o777, mode);
+  }
+  h.done();
+  const fresh = install();
+  cli(fresh.env, 'auto-update', 'on');
+  assert.equal(statSync(fresh.file).mode & 0o777, 0o600);
+  fresh.done();
+});
+
+test('settings kept elsewhere behind a link: the real file is changed, the link stays, the backup is a copy', (t) => {
+  const h = install();
+  const real = join(h.dir, 'dotfiles.json');
+  writeFileSync(real, '{"model":"m"}');
+  try { symlinkSync(real, h.file); } catch { h.done(); t.skip('this account may not make links'); return; }
+  assert.equal(cli(h.env, 'auto-update', 'on').code, 0);
+  assert.ok(lstatSync(h.file).isSymbolicLink());
+  const now = JSON.parse(readFileSync(real, 'utf8'));
+  assert.equal(now.model, 'm');
+  assert.equal(now.extraKnownMarketplaces.antibody.autoUpdate, true);
+  const backup = join(h.env.CLAUDE_CONFIG_DIR, readdirSync(h.env.CLAUDE_CONFIG_DIR).find((f) => f.startsWith('settings.json.antibody-backup')));
+  assert.ok(!lstatSync(backup).isSymbolicLink());
+  assert.equal(readFileSync(backup, 'utf8'), '{"model":"m"}');
+  h.done();
+});
+
 test('whether it is on: the person\'s settings, else what /plugin wrote, else off; and a variable can turn it off', (t) => {
   const names = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_PLUGIN_CACHE_DIR', 'DISABLE_UPDATES', 'DISABLE_AUTOUPDATER', 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC', 'FORCE_AUTOUPDATE_PLUGINS', 'CLAUDE_CODE_ENTRYPOINT'];
   const before = Object.fromEntries(names.map((k) => [k, process.env[k]]));
@@ -210,10 +283,23 @@ test('a newer release while it is on is told only once auto-update had a week an
   assert.match(text, BY_HAND);
   assert.doesNotMatch(text, TURN_ON);
   assert.equal(h.says(), '', 'once a week');
+  assert.match(cli(h.env, 'doctor').out, /WARN  auto-update is on for antibody, but nothing newer has arrived in 8 days/);
   // Turned off and on again: what came before says nothing about it.
   h.put(h.file, entry(undefined));
   h.says();
   assert.equal(h.state().behind, undefined);
+  h.done();
+});
+
+test('a machine nobody sits at gets no notice, and doctor can still tell that auto-update does not work', () => {
+  const h = install({ settings: entry(true) });
+  cli(h.env, 'init', '--unattended');
+  h.setState({});
+  assert.equal(h.says(), '');
+  assert.equal(h.state().behind?.have, VERSION);
+  h.setState({ behind: { have: VERSION, since: ago(30 * DAY), again: ago(29 * DAY) } });
+  assert.equal(h.says(), '');
+  assert.match(cli(h.env, 'doctor').out, /WARN  auto-update is on for antibody, but nothing newer has arrived in 30 days/);
   h.done();
 });
 
