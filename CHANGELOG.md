@@ -2,7 +2,7 @@
 
 Claude Code notices an update only when the version changes, so every release bumps `version` in both `package.json` and `.claude-plugin/plugin.json` (`npm run release -- <x.y.z>` does it). "By hand" lists anything you need to do after updating; when it is empty, update and restart Claude Code.
 
-## Unreleased
+## 0.13.0 (2026-12-29)
 
 - **antibody fits a machine nobody sits at, such as a server that runs headless jobs and is off in between** ([#143](https://github.com/MichaelLeeHobbs/antibody/issues/143)).
   - **`antibody review --if-due` starts the review only when one is due:** the last one is a day old and something went wrong since, or it is a week old. Otherwise it exits at once without starting Claude. Run it at the end of a job, at boot or from cron. A review that fails is tried again a day later, and `antibody doctor` says so.
